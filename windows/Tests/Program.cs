@@ -43,6 +43,9 @@ Check(cold.Accepts(11, true, true) && !cold.Accepts(12, true, true), "文件查�
 Check(cold.Accepts(11, true, false) && cold.Accepts(12, false, false), "返回主窗以及关闭锁定");
 Check(!cold.Accepts(0, false, true), "无有效窗口不接管");
 
+// 通过与桌面端相同的状态机，检查短暂失焦、跨屏、主窗重建及播放器回收。
+WindowTests.Run(Check, tail);
+
 var root = Directory.CreateTempSubdirectory("StudioTests-");
 try
 {

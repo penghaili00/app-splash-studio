@@ -22,9 +22,12 @@ internal sealed class Movie : IDisposable
     private readonly Stopwatch waiting = new();
     private MediaElement? current, fading;
     private bool intro, useBackground, disposed, ended;
-    private double duration, lastPosition;
+    private double duration, lastPosition, resumeOffset;
     private string? pendingError;
     public bool Paused { get; private set; }
+    // 开场淡出期间也不能把可跳过的画面带到其他窗口。只有已定位的循环背景可保存进度。
+    public bool Opening => intro || fading != null;
+    public double? Position => !intro && duration > 0 && current != null ? current.Position.TotalSeconds : null;
 
     /// <summary>introChanged 在阶段切换时通知窗口更新穿透，finished 返回播放错误或正常结束。</summary>
     public Movie(Grid host, Rule rule, Action<bool> introChanged, Action<string?> finished)
@@ -36,9 +39,11 @@ internal sealed class Movie : IDisposable
         timer.Tick += Tick;
     }
 
-    // 预览可以独立选择开场、背景或完整流程，不改变绑定的总开关。
-    public void Start(bool withIntro, bool withBackground)
+    // offset 为上次释放背景时的秒数。预览沿用默认值，窗口预热则在定位后保持暂停。
+    public void Start(bool withIntro, bool withBackground, double offset = 0, bool paused = false)
     {
+        resumeOffset = offset;
+        Paused = paused;
         useBackground = withBackground && rule.ResolvedBackground.Playable;
         if (withIntro && rule.Intro.Playable) Open(rule.Intro, true);
         else Next();
@@ -53,7 +58,8 @@ internal sealed class Movie : IDisposable
         if (!File.Exists(segment.Path)) { Fail("找不到所选视频，请重新选择。"); return; }
         var video = new MediaElement
         {
-            LoadedBehavior = MediaState.Manual, UnloadedBehavior = MediaState.Close,
+            // 短暂隐藏窗口时仍由本实例管理解码器，超时或退出统一走 Release。
+            LoadedBehavior = MediaState.Manual, UnloadedBehavior = MediaState.Manual,
             IsMuted = true, Volume = 0, ScrubbingEnabled = true, IsHitTestVisible = false,
             Stretch = rule.Framing switch
             {
@@ -97,23 +103,24 @@ internal sealed class Movie : IDisposable
         else
         {
             if (rule.Mode == "still") { current.Pause(); timer.Stop(); }
-            current.Position = TimeSpan.FromSeconds(rule.StartAt(duration));
+            current.Position = TimeSpan.FromSeconds(rule.ResumeAt(duration, resumeOffset));
             current.BeginAnimation(UIElement.OpacityProperty,
                 Fade(0, rule.ResolvedBackground.Opacity / 100, Policy.BackgroundFade));
         }
-        if (Paused) current?.Pause();
+        if (Paused) { current?.Pause(); timer.Stop(); }
         waiting.Restart();
     }
 
     // 以视频进度而非墙上时间决定开场结束。解码超时则让出窗口，不让透明层挡住鼠标。
     private void Tick(object? sender, EventArgs e)
     {
-        if (current == null || Paused) return;
+        if (current == null) return;
         if (duration <= 0)
         {
             if (waiting.Elapsed.TotalSeconds > Policy.FirstFrameSeconds) Fail("视频打开超时。");
             return;
         }
+        if (Paused) return;
         double position = current.Position.TotalSeconds;
         double fade = Math.Min(Policy.AutoFade, duration / 4);
         if (intro && position >= duration - fade) { EndIntro(fade); return; }
@@ -191,7 +198,15 @@ internal sealed class Movie : IDisposable
     public void TogglePause()
     {
         if (current == null || duration <= 0 || (!intro && rule.Mode == "still")) return;
-        Paused = !Paused;
+        SetPaused(!Paused);
+    }
+
+    // 多次收到同一焦点或遮挡状态不重复操作播放器。加载过程中保留首帧超时检查。
+    public void SetPaused(bool pause)
+    {
+        if (disposed || Paused == pause) return;
+        Paused = pause;
+        if (current == null || duration <= 0 || (!intro && rule.Mode == "still")) return;
         if (Paused) { current.Pause(); timer.Stop(); }
         else { waiting.Restart(); current.Play(); timer.Start(); }
     }

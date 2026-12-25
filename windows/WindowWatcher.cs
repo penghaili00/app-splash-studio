@@ -8,20 +8,41 @@ using AppSplashStudio.Core;
 
 namespace AppSplashStudio;
 
-/// <summary>跟随前台普通窗口。只读进程身份和窗口边界，不注入目标进程。</summary>
+/// <summary>为每个已核实的应用实例独立跟随窗口。所有窗口与播放器操作只在界面线程执行。</summary>
 internal sealed class WindowWatcher : IDisposable
 {
     private readonly DateTime launched = DateTime.UtcNow;
-    private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(80) };
-    private readonly Dictionary<(int Id, DateTime Born), Session> sessions = new();
+    private readonly DispatcherTimer timer = new(DispatcherPriority.Render);
     private readonly Action<string> notify;
     private Rule[] bindings = [];
-    private Process? foreground;
-    private Rule? matched;
-    private Session? session;
-    private nint lastTarget;
-    private Overlay? overlay;
+    private readonly Dictionary<int, Instance> instances = new();
+    private readonly Dictionary<nint, bool> minimizing = new();
+    private WindowEvents? events;
+    private double due, lastTick, discoverAt, switchingUntil;
+    private nint previousFront;
     private static double Now => Environment.TickCount64 / 1000.0;
+
+    /// <summary>保留进程对象以识别进程退出与编号复用，单次开场和唯一主窗只在本实例内共享。</summary>
+    private sealed class Instance(Process process, DateTime born, Rule rule, Session session) : IDisposable
+    {
+        internal Process Process { get; } = process;
+        internal DateTime Born { get; } = born;
+        internal Rule Rule { get; set; } = rule;
+        internal Session Session { get; } = session;
+        internal WindowPlayback? Playback { get; set; }
+
+        internal void Detach()
+        {
+            Playback?.Dispose();
+            Playback = null;
+        }
+
+        public void Dispose()
+        {
+            Detach();
+            Process.Dispose();
+        }
+    }
 
     public WindowWatcher(Action<string> notify)
     {
@@ -29,42 +50,27 @@ internal sealed class WindowWatcher : IDisposable
         timer.Tick += Tick;
     }
 
-    // 只接收落盘后的配置。全局暂停或没有可播绑定时停止轮询。
+    // 只撤销被移除或真正变更的绑定。保存另一应用时不销毁正在播放的背景。
     public void Apply(Settings settings)
     {
-        timer.Stop();
-        Reset();
-        bindings = settings.Paused ? [] : settings.Rules.Where(r => r.Playable).ToArray();
-        if (bindings.Length > 0) timer.Start();
-    }
-
-    // 绑定进程的启动时间防止进程号复用。存量应用切回时不会突然播放开场。
-    private Session Identify(Process process)
-    {
-        var born = process.StartTime.ToUniversalTime();
-        var key = (process.Id, born);
-        if (sessions.TryGetValue(key, out var current)) return current;
-        var started = Now - Math.Max(0, (DateTime.UtcNow - born).TotalSeconds);
-        current = new Session(born >= launched, started);
-        sessions[key] = current;
-        // 仅在首次遇到新实例时移除已退出会话，不把退出进程的句柄留在定时器里。
-        foreach (var old in sessions.Keys.ToArray())
+        bindings = settings.Rules.Where(r => r.Playable).ToArray();
+        foreach (var (pid, app) in instances.ToArray())
         {
-            if (old == key) continue;
-            try
-            {
-                using var item = Process.GetProcessById(old.Id);
-                if (item.StartTime.ToUniversalTime() != old.Born) sessions.Remove(old);
-            }
-            catch (Exception e) when (Unavailable(e)) { sessions.Remove(old); }
+            var next = bindings.FirstOrDefault(r => r.Matches(app.Rule.Executable));
+            if (next == null) { Remove(pid); continue; }
+            if (app.Rule != next) { app.Detach(); app.Rule = next; }
+            if (settings.Paused) app.Playback?.Suspend();
         }
-        return current;
+        if (settings.Paused || bindings.Length == 0) { StopListening(); return; }
+        events ??= new WindowEvents(Signal);
+        discoverAt = 0;
+        Schedule(Now);
     }
 
-    // 只为正在运行且有主窗口的匹配进程排队，不代替用户启动应用。
+    // 手动重播仍要求完整路径匹配，切回前不提前占用开场或打断其他应用。
     public bool Replay(Rule rule)
     {
-        if (!bindings.Contains(rule) || !rule.Intro.Playable) return false;
+        if (events == null || !bindings.Contains(rule) || !rule.Intro.Playable) return false;
         var candidates = Process.GetProcessesByName(rule.Name);
         try
         {
@@ -72,10 +78,10 @@ internal sealed class WindowWatcher : IDisposable
             {
                 try
                 {
-                    if (candidate.MainWindowHandle == 0 || candidate.MainModule?.FileName is not string path ||
-                        !rule.Matches(path)) continue;
-                    Identify(candidate).Replay(Now);
-                    if (matched == rule) Withdraw();
+                    if (candidate.MainWindowHandle == 0 || Identify(candidate.Id) is not { } app || app.Rule != rule)
+                        continue;
+                    app.Session.Replay(Now);
+                    Schedule(Now);
                     return true;
                 }
                 catch (Exception e) when (Unavailable(e)) { }
@@ -85,76 +91,140 @@ internal sealed class WindowWatcher : IDisposable
         finally { foreach (var candidate in candidates) candidate.Dispose(); }
     }
 
-    // 权限不足或目标刚退出时不尝试提升权限，也不能继续沿用上一窗口。
+    // 只有匹配完整路径的进程才留下句柄。开始时间用于计算剩余开场期限，管理器重启不补播。
+    private Instance? Identify(int pid)
+    {
+        if (pid == 0 || pid == Environment.ProcessId) return null;
+        Process? pending = null;
+        try
+        {
+            pending = Process.GetProcessById(pid);
+            var born = pending.StartTime.ToUniversalTime();
+            if (instances.TryGetValue(pid, out var known))
+            {
+                // 间隔采样或全局暂停期间原进程可能退出，系统可把同一编号分给别的程序。
+                if (known.Born == born && !known.Process.HasExited) return known;
+                Remove(pid);
+            }
+            if (pending.MainModule?.FileName is not string path ||
+                bindings.FirstOrDefault(r => r.Matches(path)) is not { } rule) return null;
+            var started = Now - Math.Max(0, (DateTime.UtcNow - born).TotalSeconds);
+            var app = new Instance(pending, born, rule, new Session(born >= launched, started));
+            instances[pid] = app;
+            pending = null;
+            return app;
+        }
+        catch (Exception e) when (Unavailable(e)) { Remove(pid); return null; }
+        finally { pending?.Dispose(); }
+    }
+
     private static bool Unavailable(Exception e) => e is Win32Exception or ArgumentException
         or InvalidOperationException or NotSupportedException;
 
+    // 回调只排队，避免在原生事件栈里改窗口顺序。密集拖动事件合并到同一帧。
+    private void Signal(uint kind, nint handle)
+    {
+        // 子控件销毁后无法再查询父窗口，忽略不影响已跟随目标的销毁通知。
+        if (kind == WindowEvents.Destroy && handle != previousFront &&
+            !instances.Values.Any(app => app.Playback?.Handle == handle || app.Session.Pinned == handle)) return;
+        if (kind == WindowEvents.MinimizeStart || kind == WindowEvents.MinimizeEnd)
+            minimizing[handle] = kind == WindowEvents.MinimizeStart;
+        double now = Now;
+        if (kind == WindowEvents.Foreground)
+        {
+            // 系统可能先发前台事件、后完成窗口排序，短暂复查，避免等到空闲轮询才把背景提回原位。
+            previousFront = 0;
+            switchingUntil = now + 0.08;
+        }
+        Schedule(now);
+    }
+
+    // 只允许提前唤醒，不能让后续事件反复重置已排队的计时器，导致拖动结束前始终不刷新。
+    private void Schedule(double when)
+    {
+        if (events == null) return;
+        when = Math.Max(when, lastTick + 0.016);
+        if (timer.IsEnabled && when >= due) return;
+        due = when;
+        timer.Stop();
+        timer.Interval = TimeSpan.FromSeconds(Math.Max(0.001, when - Now));
+        timer.Start();
+    }
+
     private void Tick(object? sender, EventArgs e)
     {
-        try
+        timer.Stop();
+        if (events == null) return;
+        double now = lastTick = Now;
+        var desktop = NativeWindows.Capture();
+        // 先取走这一轮的收起信号，后续重入的通知留给下一帧。
+        var signals = minimizing.ToArray();
+        minimizing.Clear();
+        if (desktop.Front.Candidate && (desktop.Front.Handle != previousFront || now >= discoverAt))
+            Identify(desktop.Front.Pid);
+        previousFront = desktop.Front.Candidate ? desktop.Front.Handle : 0;
+        if (now >= discoverAt)
         {
-            var target = NativeWindows.GetForegroundWindow();
-            int pid = NativeWindows.ProcessId(target);
-            if (pid == 0 || pid == Environment.ProcessId)
-            {
-                if (foreground != null) Reset();
-                return;
-            }
-            // 同一进程切换聊天、切换页面或改变大小时不重新加载素材。
-            if (foreground == null || foreground.Id != pid || foreground.HasExited)
-            {
-                Reset();
-                foreground = Process.GetProcessById(pid);
-                var path = foreground.MainModule?.FileName;
-                matched = path == null ? null : bindings.FirstOrDefault(rule => rule.Matches(path));
-                if (matched != null) session = Identify(foreground);
-            }
-            if (matched == null || session == null) return;
-            if (!NativeWindows.TryFrame(target, out var frame) ||
-                !session.Accepts(target, matched.MainWindowOnly,
-                    !matched.MainWindowOnly || !session.NeedsPin || NativeWindows.IsUnique(target, pid)))
-            {
-                Withdraw();
-                return;
-            }
-            if (target == lastTarget) { overlay?.Follow(frame); return; }
-            Withdraw();
-            // 即使文件损坏也只尝试一次，避免每次轮询重复解码或反复遮挡窗口。
-            lastTarget = target;
-            bool intro = session.Claim(Now) && matched.Intro.Playable;
-            if (!intro && !matched.ResolvedBackground.Playable) return;
-            overlay = new Overlay(target, matched, error =>
-            {
-                overlay = null;
-                if (error != null) notify(error);
-            });
-            overlay.Present(frame, intro);
+            discoverAt = now + 2;
+            // 仅在低频扫描时复核后台进程出生时间，拖动期间不重复打开进程。
+            foreach (int pid in instances.Keys.ToArray())
+                if (pid != desktop.Front.Pid || !desktop.Front.Candidate) Identify(pid);
+            // 登录启动、恢复全部播放时，副屏上的应用可能始终没有获得焦点。
+            if (bindings.Any(rule => rule.MainWindowOnly && rule.ResolvedBackground.Playable))
+                foreach (var candidate in desktop.Windows)
+                    if (candidate.Candidate && candidate.Handle != previousFront &&
+                        !instances.ContainsKey(candidate.Pid) && desktop.CanPlay(candidate) && desktop.Unique(candidate))
+                        Identify(candidate.Pid);
         }
-        catch (Exception error) when (Unavailable(error)) { Reset(); }
+
+        foreach (var (pid, app) in instances.ToArray())
+        {
+            try
+            {
+                if (app.Process.HasExited) { Remove(pid); continue; }
+                var session = app.Session;
+                if (!session.NeedsPin && NativeWindows.Gone(session.Pinned, pid)) session.Destroyed(session.Pinned);
+                if (app.Playback is { } prior && NativeWindows.Gone(prior.Handle, pid)) app.Detach();
+                nint handle = desktop.Select(pid, session, app.Rule.MainWindowOnly, app.Playback?.Handle ?? 0);
+                if (handle == 0) continue;
+                if (app.Playback?.Handle != handle)
+                {
+                    app.Detach();
+                    app.Playback = new WindowPlayback(handle, app.Rule, session,
+                        done => new Overlay(handle, pid, app.Rule, done), notify);
+                }
+                foreach (var signal in signals)
+                    if (signal.Key == handle) app.Playback.Minimize(signal.Value, now);
+                app.Playback.Update(desktop, now);
+                if (double.IsFinite(app.Playback.NextCheck)) Schedule(app.Playback.NextCheck);
+            }
+            // 权限或进程在快照期间改变，只撤掉当前实例，其他显示器继续工作。
+            catch (Exception error) when (Unavailable(error)) { Remove(pid); }
+        }
+        // 事件为主，低频轮询补漏。若系统拒绝部分监听则回到原有的 80 毫秒间隔。
+        Schedule(now + (now < switchingUntil ? 0.016 : events?.Complete == true ? 0.4 : 0.08));
     }
 
-    // 先撤层再释放身份缓存，避免最小化、关窗后残留一帧。
-    private void Withdraw()
+    private void Remove(int pid)
     {
-        lastTarget = 0;
-        overlay?.Close();
-        overlay = null;
+        if (instances.Remove(pid, out var app)) app.Dispose();
     }
 
-    private void Reset()
+    private void StopListening()
     {
-        Withdraw();
-        foreground?.Dispose();
-        foreground = null;
-        matched = null;
-        session = null;
+        events?.Dispose();
+        events = null;
+        timer.Stop();
+        minimizing.Clear();
+        previousFront = 0;
+        switchingUntil = 0;
     }
 
     public void Dispose()
     {
-        timer.Stop();
+        StopListening();
         timer.Tick -= Tick;
-        Reset();
-        sessions.Clear();
+        foreach (var app in instances.Values) app.Dispose();
+        instances.Clear();
     }
 }

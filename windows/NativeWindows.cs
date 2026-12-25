@@ -1,5 +1,7 @@
 using System;
+using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using AppSplashStudio.Core;
 
 namespace AppSplashStudio;
 
@@ -15,15 +17,18 @@ internal static class NativeWindows
         public readonly int Height => Bottom - Top;
     }
 
-    private const int ExtendedStyle = -20, ToolWindow = 0x80, Transparent = 0x20, NoActivate = 0x08000000;
+    private const int ExtendedStyle = -20, Topmost = 8, ToolWindow = 0x80, Transparent = 0x20, NoActivate = 0x08000000;
     private const uint Owner = 4, Previous = 3, FrameBounds = 9, Cloaked = 14;
-    private const uint KeepFocus = 0x10, NoReorder = 0x04;
+    private const uint KeepFocus = 0x10, NoReorder = 0x04, KeepOwner = 0x200;
 
     private delegate bool Enumerate(nint window, nint context);
 
     [DllImport("user32.dll")] internal static extern nint GetForegroundWindow();
     [DllImport("user32.dll")] private static extern int GetWindowThreadProcessId(nint window, out int process);
     [DllImport("user32.dll")] private static extern nint GetWindow(nint window, uint relation);
+    [DllImport("user32.dll")] private static extern bool IsWindow(nint window);
+    [DllImport("user32.dll")] private static extern bool GetWindowRect(nint window, out Bounds bounds);
+    [DllImport("user32.dll")] private static extern nint MonitorFromWindow(nint window, uint flags);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(nint window);
     [DllImport("user32.dll")] private static extern bool IsIconic(nint window);
     [DllImport("user32.dll")] private static extern bool EnumWindows(Enumerate callback, nint context);
@@ -44,24 +49,42 @@ internal static class NativeWindows
         return id;
     }
 
-    /// <summary>只跟踪普通、可见、未最小化且不在其他虚拟桌面的候选窗口。</summary>
-    internal static bool TryFrame(nint window, out Bounds frame)
+    /// <summary>区分“确实已关闭或换了进程”和“暂时无法定位”，后者必须保留主窗锁。</summary>
+    internal static bool Gone(nint window, int pid)
     {
-        frame = default;
-        if (window == 0 || !IsWindowVisible(window) || IsIconic(window) || GetWindow(window, Owner) != 0 ||
-            (GetStyle(window, ExtendedStyle) & (ToolWindow | NoActivate)) != 0 ||
-            ReadFlag(window, Cloaked, out int hidden, sizeof(int)) != 0 || hidden != 0 ||
-            ReadBounds(window, FrameBounds, out frame, Marshal.SizeOf<Bounds>()) != 0) return false;
-        double scale = GetDpiForWindow(window) / 96.0;
-        return scale > 0 && frame.Width >= 300 * scale && frame.Height >= 180 * scale;
+        int current = ProcessId(window);
+        return current == 0 ? !IsWindow(window) : current != pid;
     }
 
-    /// <summary>仅在首次确认主窗口时枚举，发现同进程第二个候选立即停止。</summary>
-    internal static bool IsUnique(nint target, int pid)
+    // 虚拟桌面外的窗口可能仍带可见标志，必须同时检查合成器的隐藏标志。
+    private static bool Visible(nint window) => IsWindowVisible(window) && !IsIconic(window) &&
+        ReadFlag(window, Cloaked, out int hidden, sizeof(int)) == 0 && hidden == 0;
+
+    /// <summary>每轮共享一份顶层窗口列表，保留文件面板和管理器设置窗的遮挡，排除自己的透明浮层。</summary>
+    internal static Desktop Capture()
     {
-        bool complete = EnumWindows((window, context) =>
-            window == target || ProcessId(window) != pid || !TryFrame(window, out _), 0);
-        return complete && target == GetForegroundWindow() && ProcessId(target) == pid;
+        nint front = GetForegroundWindow();
+        var windows = new List<WindowInfo>();
+        bool complete = EnumWindows((window, _) =>
+        {
+            if (!Visible(window)) return true;
+            int pid = ProcessId(window);
+            nint style = GetStyle(window, ExtendedStyle);
+            if (pid == 0 || (pid == Environment.ProcessId && (style & NoActivate) != 0)) return true;
+            if (ReadBounds(window, FrameBounds, out var rect, Marshal.SizeOf<Bounds>()) != 0 ||
+                rect.Width <= 0 || rect.Height <= 0) return true;
+            nint display = MonitorFromWindow(window, 0);
+            if (display == 0) return true;
+            double scale = GetDpiForWindow(window) / 96.0;
+            // 只在选择播放目标时限制尺寸。小对话框也能覆盖主窗，不能在遮挡计算前过滤掉。
+            bool candidate = pid != Environment.ProcessId && GetWindow(window, Owner) == 0 &&
+                (style & (ToolWindow | NoActivate | Topmost)) == 0 && scale > 0 &&
+                rect.Width >= 300 * scale && rect.Height >= 180 * scale;
+            windows.Add(new(window, pid, new(rect.Left, rect.Top, rect.Right, rect.Bottom, display), candidate));
+            return true;
+        }, 0);
+        // 枚举中断时不能根据残缺列表认定某扇窗口是唯一主窗。
+        return complete ? new Desktop(front, windows) : new Desktop(0, []);
     }
 
     /// <summary>背景阶段让鼠标穿透分层窗口。若系统拒绝设置，调用方直接关闭浮层。</summary>
@@ -72,13 +95,20 @@ internal static class NativeWindows
         return SetStyle(overlay, ExtendedStyle, flags) != 0 || Marshal.GetLastWin32Error() == 0;
     }
 
-    /// <summary>只在前台目标上方显示普通层，不设置跨应用的永久置顶，不抢焦点。</summary>
-    internal static bool Align(nint overlay, nint target, Bounds frame, bool moved)
+    /// <summary>把普通浮层插入主窗正上方，其他应用、文件面板仍在它上方，由系统按真实形状遮挡。</summary>
+    internal static bool Align(nint overlay, nint target, int pid, WindowFrame frame, bool requireFocus)
     {
-        if (target != GetForegroundWindow()) return false;
-        bool above = GetWindow(target, Previous) == overlay;
-        if (above && !moved) return true;
-        return SetWindowPos(overlay, 0, frame.Left, frame.Top, frame.Width, frame.Height,
-            KeepFocus | (above ? NoReorder : 0));
+        if (ProcessId(target) != pid || !Visible(target) || (requireFocus && target != GetForegroundWindow()) ||
+            (GetStyle(target, ExtendedStyle) & Topmost) != 0) return false;
+        nint previous = GetWindow(target, Previous);
+        bool aligned = previous == overlay;
+        if (aligned && GetWindowRect(overlay, out var rect) && rect.Left == frame.Left && rect.Top == frame.Top &&
+            rect.Right == frame.Right && rect.Bottom == frame.Bottom) return true;
+        // HWND_TOP 仅用于普通层的顶端，不能把背景提升为跨应用置顶窗。仅移动时保持现有顺序。
+        nint after = aligned || previous == 0 || (GetStyle(previous, ExtendedStyle) & Topmost) != 0 ? 0 : previous;
+        if (!SetWindowPos(overlay, after, frame.Left, frame.Top, frame.Width, frame.Height,
+                KeepFocus | KeepOwner | (aligned ? NoReorder : 0))) return false;
+        return GetWindow(target, Previous) == overlay && ProcessId(target) == pid && Visible(target) &&
+            (!requireFocus || target == GetForegroundWindow());
     }
 }

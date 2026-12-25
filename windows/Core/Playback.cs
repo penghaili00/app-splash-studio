@@ -87,6 +87,13 @@ internal sealed record Rule(string Executable)
         "tail" => Math.Max(0, duration - TailSeconds),
         _ => 0
     };
+
+    // 偏移和时长均为秒。片尾定格始终重新定位，末段循环不能跳到所选区间之前。
+    public double ResumeAt(double duration, double offset)
+    {
+        double first = StartAt(duration);
+        return Mode != "still" && offset >= first && offset < duration ? offset : first;
+    }
 }
 
 /// <summary>一个进程实例的一次性开场和主窗口。时间为单调时钟秒数。</summary>
@@ -95,12 +102,21 @@ internal sealed class Session(bool isNew, double started)
     private double? deadline = isNew ? started + PlaybackPolicy.Shared.ColdSeconds : null;
     private nint pinned;
     public bool NeedsPin => pinned == 0;
+    public nint Pinned => pinned;
+
+    // 只有确认窗口已销毁或换了进程才解锁。最小化、隐藏和切换虚拟桌面都保留原锁。
+    public void Destroyed(nint handle)
+    {
+        if (handle == pinned) pinned = 0;
+    }
 
     // 重播需要用户主动请求，超时或消费后不再拦截窗口。
     public void Replay(double now) => deadline = now + PlaybackPolicy.Shared.ReplaySeconds;
+    // 预热和定位失败时先不消费。浮层确实贴到前台主窗后才调用 Claim。
+    public bool Pending(double now) => now <= deadline;
     public bool Claim(double now)
     {
-        bool pending = now <= deadline;
+        bool pending = Pending(now);
         deadline = null;
         return pending;
     }
