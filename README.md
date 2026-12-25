@@ -2,10 +2,12 @@
 
 给常用应用加一段静音开场，再把循环视频或静态尾帧叠到应用窗口上。照常点击原图标即可启动。管理器使用独立的透明窗口，不修改目标应用或安装包。
 
-[![下载 macOS 0.3.0（Apple Silicon，ZIP）](https://img.shields.io/badge/macOS_0.3.0-Download_ARM64-5146D9?style=for-the-badge&logo=apple&logoColor=white&labelColor=24292F)](https://github.com/penghaili00/app-splash-studio/releases/download/v0.3.0/App-Splash-Studio-macOS-arm64.zip)
+[![下载 macOS 0.3.0 构建 16（Apple Silicon，ZIP）](https://img.shields.io/badge/macOS_0.3.0_Build_16-Download_ARM64-5146D9?style=for-the-badge&logo=apple&logoColor=white&labelColor=24292F)](https://github.com/penghaili00/app-splash-studio/releases/download/v0.3.0-build.16/App-Splash-Studio-macOS-arm64.zip)
 [![Windows x64 源码构建指南](https://img.shields.io/badge/Windows_x64-Build_from_source-3364C8?style=for-the-badge&labelColor=24292F)](#在-windows-上继续开发)
 
-**[下载 Mac 版 0.3.0（构建 15，ZIP）](https://github.com/penghaili00/app-splash-studio/releases/download/v0.3.0/App-Splash-Studio-macOS-arm64.zip)** · [版本说明](https://github.com/penghaili00/app-splash-studio/releases/tag/v0.3.0) · [对应源码](https://github.com/penghaili00/app-splash-studio/tree/v0.3.0)
+**[下载 Mac 版 0.3.0（构建 16，ZIP）](https://github.com/penghaili00/app-splash-studio/releases/download/v0.3.0-build.16/App-Splash-Studio-macOS-arm64.zip)** · [版本说明](https://github.com/penghaili00/app-splash-studio/releases/tag/v0.3.0-build.16) · [对应源码](https://github.com/penghaili00/app-splash-studio/tree/v0.3.0-build.16) · [历史版本](https://github.com/penghaili00/app-splash-studio/releases)
+
+**构建 16 修复了跨桌面唤回管理器的问题。** 设置窗口留在其他桌面时，点击程序坞中的 App Splash Studio 图标即可在当前桌面打开设置。各应用的背景仍跟随原窗口。
 
 适用于 **Apple 芯片的 Mac，macOS 13 或更高版本**。Windows 11 x64 版仍在开发中，暂未提供安装包。已完成交叉编译、独立打包和规则测试，界面、视频解码、托盘、登录启动及窗口跟随仍待 Windows 真机验证。
 
@@ -18,7 +20,7 @@
 此版本使用本机临时签名，未经 Apple 公证。首次打开若看到开发者验证提示，请先核对下载来源和校验值，参阅 [Apple 的安全提示](https://support.apple.com/zh-cn/guide/mac-help/mh40616/mac)。也可以[从源码构建](#从源码构建-macos-版)。
 
 <details>
-<summary>核对 0.3.0（构建 15）下载文件的 SHA-256 校验值</summary>
+<summary>核对 0.3.0（构建 16）下载文件的 SHA-256 校验值</summary>
 
 如果文件保存在「下载」目录，在终端运行以下命令。输出的第一段应与下方校验值完全一致。若不一致，请勿安装。
 
@@ -26,7 +28,7 @@
 shasum -a 256 "$HOME/Downloads/App-Splash-Studio-macOS-arm64.zip"
 ```
 
-`3e126cfa95c32f23baa9ba352acf7918d8b0d5b08ba2eb85c30e0a127e90c2b9`
+`47c8cb7778f915359aa6aa1d618f01c7e486fbed41e3495ba66004e0110ef300`
 
 </details>
 
@@ -111,10 +113,10 @@ dotnet publish windows/AppSplashStudio.csproj -c Release --artifacts-path $build
 
 ## 从源码构建 macOS 版
 
-构建下载版对应的源码时，请选用 [`v0.3.0`](https://github.com/penghaili00/app-splash-studio/tree/v0.3.0) 标签。参与开发时使用 [`release_1.0`](https://github.com/penghaili00/app-splash-studio/tree/release_1.0) 分支。最低部署目标为 macOS 13。构建需要 Xcode 或 Xcode 命令行工具，脚本按当前 Mac 的处理器架构构建。
+构建下载版对应的源码时，请选用 [`v0.3.0-build.16`](https://github.com/penghaili00/app-splash-studio/tree/v0.3.0-build.16) 标签。参与开发时使用 [`release_1.0`](https://github.com/penghaili00/app-splash-studio/tree/release_1.0) 分支。最低部署目标为 macOS 13。构建需要 Xcode 或 Xcode 命令行工具，脚本按当前 Mac 的处理器架构构建。
 
 ```bash
-git clone --branch v0.3.0 --depth 1 https://github.com/penghaili00/app-splash-studio.git
+git clone --branch v0.3.0-build.16 --depth 1 https://github.com/penghaili00/app-splash-studio.git
 cd app-splash-studio
 ```
 
