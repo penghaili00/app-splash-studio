@@ -1,0 +1,27 @@
+{
+  "mainWindowHelp": "保存后仅对当前应用生效。开启后只跟随主窗口，独立的图片、文件预览窗口不显示动画。关闭后可跟随其他普通窗口。",
+  "enabledHelp": "保存后统一开关当前应用的开场和背景。关闭会保留素材和设置，其他应用不受影响。",
+  "loginHelp": "立即更改当前用户的登录设置，无需保存。登录系统时只启动管理器，不会打开已绑定的应用。系统可能要求确认。",
+  "limits": [
+    3,
+    5,
+    10,
+    15
+  ],
+  "defaultLimit": 5,
+  "backgroundDefault": 12,
+  "backgroundMax": 60,
+  "tailMin": 0.5,
+  "tailMax": 10,
+  "tailDefault": 2,
+  "allowIntroFallback": [
+    "still",
+    "tail"
+  ],
+  "coldSeconds": 15,
+  "replaySeconds": 30,
+  "firstFrameSeconds": 1.5,
+  "autoFade": 0.38,
+  "skipFade": 0.2,
+  "backgroundFade": 0.14
+}

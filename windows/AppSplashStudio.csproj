@@ -1,0 +1,43 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 桌面外壳只在 Windows 运行。其他平台可还原目标包并交叉构建。 -->
+  <PropertyGroup>
+    <OutputType>WinExe</OutputType>
+    <TargetFramework>net10.0-windows</TargetFramework>
+    <EnableWindowsTargeting>true</EnableWindowsTargeting>
+    <UseWPF>true</UseWPF>
+    <UseWindowsForms>true</UseWindowsForms>
+    <Nullable>enable</Nullable>
+    <ApplicationManifest>app.manifest</ApplicationManifest>
+    <!-- 图标以 macos/Icon.swift 绘制的同一组图案封装，供程序和托盘使用。 -->
+    <ApplicationIcon>Studio.ico</ApplicationIcon>
+    <AssemblyName>AppSplashStudio</AssemblyName>
+    <RootNamespace>AppSplashStudio</RootNamespace>
+    <Version>0.3.0</Version>
+    <Product>App Splash Studio</Product>
+    <DefaultItemExcludes>$(DefaultItemExcludes);Tests/**</DefaultItemExcludes>
+  </PropertyGroup>
+  <ItemGroup>
+    <EmbeddedResource Include="../shared/Playback.json" LogicalName="Playback.json" />
+  </ItemGroup>
+  <!-- 仅在显式打包时包含 Windows x64 运行环境，开发和规则测试不需要安装虚拟机。 -->
+  <PropertyGroup Condition="'$(StudioPackage)' == 'true'">
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <SelfContained>true</SelfContained>
+    <PublishSingleFile>true</PublishSingleFile>
+    <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
+    <DebugType>None</DebugType>
+  </PropertyGroup>
+  <Target Name="ZipStudio" AfterTargets="Publish" Condition="'$(StudioPackage)' == 'true'">
+    <!-- 仅允许单一程序文件进入包，拒绝混入上一次调试的配置或素材。 -->
+    <ItemGroup>
+      <Unexpected Include="$(PublishDir)/**/*" Exclude="$(PublishDir)/AppSplashStudio.exe" />
+    </ItemGroup>
+    <Error Condition="!Exists('$(PublishDir)/AppSplashStudio.exe') Or '@(Unexpected)' != ''"
+           Text="发布目录应仅包含 AppSplashStudio.exe，请改用新的输出目录。" />
+    <PropertyGroup>
+      <Archive>$(PublishDir)/../App-Splash-Studio-Windows-x64.zip</Archive>
+    </PropertyGroup>
+    <ZipDirectory SourceDirectory="$(PublishDir)" DestinationFile="$(Archive)" Overwrite="true" />
+    <Message Importance="high" Text="输出包 $([System.IO.Path]::GetFullPath('$(Archive)'))" />
+  </Target>
+</Project>

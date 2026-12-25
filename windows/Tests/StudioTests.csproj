@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- 独立运行纯规则测试，不加载桌面框架，不访问用户配置。 -->
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0</TargetFramework>
+    <Nullable>enable</Nullable>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="../Core/*.cs" />
+    <EmbeddedResource Include="../../shared/Playback.json" LogicalName="Playback.json" />
+  </ItemGroup>
+</Project>
