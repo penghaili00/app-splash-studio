@@ -129,6 +129,9 @@ final class StudioDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             settings.contentMinSize = NSSize(width: 930, height: 660)
             settings.isReleasedWhenClosed = false
             settings.isRestorable = false
+            // 浮层可能已在当前桌面，系统激活应用时不会切回设置窗所在的桌面。
+            // 只让设置窗随激活移到当前桌面，背景仍跟随各自的目标窗口。
+            settings.collectionBehavior.insert(.moveToActiveSpace)
             settings.delegate = self
             settings.center()
             window = settings
