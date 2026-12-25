@@ -5,7 +5,7 @@
 [![下载 macOS 0.3.0 构建 16（Apple Silicon，ZIP）](https://img.shields.io/badge/macOS_0.3.0_Build_16-Download_ARM64-5146D9?style=for-the-badge&logo=apple&logoColor=white&labelColor=24292F)](https://github.com/penghaili00/app-splash-studio/releases/download/v0.3.0-build.16/App-Splash-Studio-macOS-arm64.zip)
 [![Windows x64 源码构建指南](https://img.shields.io/badge/Windows_x64-Build_from_source-3364C8?style=for-the-badge&labelColor=24292F)](#在-windows-上继续开发)
 
-**[下载 Mac 版 0.3.0（构建 16，ZIP）](https://github.com/penghaili00/app-splash-studio/releases/download/v0.3.0-build.16/App-Splash-Studio-macOS-arm64.zip)** · [版本说明](https://github.com/penghaili00/app-splash-studio/releases/tag/v0.3.0-build.16) · [对应源码](https://github.com/penghaili00/app-splash-studio/tree/v0.3.0-build.16) · [历史版本](https://github.com/penghaili00/app-splash-studio/releases)
+**[下载 Mac 版 0.3.0（构建 16，ZIP）](https://github.com/penghaili00/app-splash-studio/releases/download/v0.3.0-build.16/App-Splash-Studio-macOS-arm64.zip)** · [版本说明](https://github.com/penghaili00/app-splash-studio/releases/tag/v0.3.0-build.16) · [对应源码](https://github.com/penghaili00/app-splash-studio/tree/v0.3.0-build.16) · [历史版本](https://github.com/penghaili00/app-splash-studio/releases) · [♥ 支持作者](#支持作者)
 
 **构建 16 修复了跨桌面唤回管理器的问题。** 设置窗口留在其他桌面时，点击程序坞中的 App Splash Studio 图标即可在当前桌面打开设置。各应用的背景仍跟随原窗口。
 
@@ -176,3 +176,15 @@ bash macos/test.sh "$test_dir" flow
 欢迎通过 [Issues](https://github.com/penghaili00/app-splash-studio/issues) 反馈系统版本、目标应用版本、显示器数量及缩放、复现步骤和预期效果。不要上传个人设置文件或私人素材。贡献代码可从个人分叉向 `release_1.0` 发起拉取请求，直接推送到官方仓库需要写入权限。
 
 项目代码的开源许可证尚未确定。仓库不附带开场视频或背景素材，请使用自己制作或已获授权的内容。代码许可与素材授权分别处理。
+
+## 支持作者
+
+如果你喜欢 App Splash Studio，欢迎请我喝杯可乐 🥤
+
+<p align="center">
+  <a href=".github/assets/wechat-reward.jpg"><img src=".github/assets/wechat-reward.jpg" width="360" alt="Cola 的微信赞赏码，点击查看原图"></a>
+  <br>
+  微信扫一扫 · 点击图片查看原图
+</p>
+
+赞赏完全自愿。谢谢你支持我继续维护 Mac 和 Windows 版。
