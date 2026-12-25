@@ -51,6 +51,28 @@ enum EditorFlow {
         try await MacFlow.expect("保存后读回独立参数并释放预览") {
             !model.dirty && saved.rules.first?.loop.opacity == 23 && saved.rules.first?.intro.opacity == 100 && !model.preview.hasPlayer
         }
+        // 菜单可在设置页有草稿时操作。只落盘指定的开关，不能顺带提交滑杆和素材修改。
+        guard let original = saved.rules.first else { throw MacFlow.Failure(reason: "缺少已保存绑定") }
+        model.draft?.loop.opacity = 39
+        model.toggleBinding(original.id, effect: .intro)
+        let menuSaved = try store.read()
+        try await MacFlow.expect("菜单开关同步到草稿，未保存的透明度保留在编辑器") {
+            model.draft?.intro.enabled == false && model.draft?.loop.opacity == 39 && model.dirty &&
+            menuSaved.rules.first?.loop.opacity == 23 && menuSaved.rules.first?.intro.enabled == false
+        }
+        model.toggleGlobal(.background)
+        model.revert()
+        try await MacFlow.expect("取消编辑保留菜单开关，关闭两段仍能找到绑定") {
+            model.draft?.loop.opacity == 23 && model.draft?.intro.enabled == false &&
+            model.draft?.loop.enabled == true && !model.prefs.effective(original).background.playable &&
+            model.monitor.states[original.id] == "全局已关闭"
+        }
+        model.toggleBinding(original.id, effect: .intro)
+        model.toggleGlobal(.background)
+        let recovered = try store.read()
+        try await MacFlow.expect("恢复菜单开关不产生额外草稿或改变其他设置") {
+            recovered == saved && model.draft == original && !model.dirty
+        }
         let report = model.diagnostics()
         try await MacFlow.expect("诊断可核对运行概况且不含路径和素材名") {
             report.contains("应用数量 1") && !report.contains(app.path) && !report.contains(clip.lastPathComponent)

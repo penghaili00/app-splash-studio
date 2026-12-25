@@ -38,6 +38,8 @@ final class VideoSurface: NSView {
     private var outgoing: AVPlayerLayer?
     var fadingIntro: Bool { outgoing != nil }
     private(set) var still: CALayer?
+    /// 仅真实窗口使用，记录相对主窗的遮挡区域，避免窗口不动时反复创建蒙版。
+    private var exclusions: [CGRect] = []
     private let tip = NSTextField(labelWithString: "  点击跳过  ›  ")
 
     override init(frame: NSRect) {
@@ -160,6 +162,40 @@ final class VideoSurface: NSView {
         tip.isHidden = !intro
     }
 
+    /// 程序坞动画不能用矩形浮层复刻。仅淡出当前视频或定格帧，不改用户设置或播放器进度。
+    func fadeForDock() {
+        clearIntro()
+        guard let content = (video as CALayer?) ?? still else { return }
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        fade(content, from: content.presentation()?.opacity ?? content.opacity, to: 0, seconds: DockMotion.fadeSeconds)
+        CATransaction.commit()
+        CATransaction.flush()
+    }
+
+    /// 只裁掉前窗覆盖的部分。逐个相减可处理相交的弹窗，重叠处也不会漏出背景。
+    func excludePanels(_ frames: [CGRect]) {
+        guard let layer, frames != exclusions || (!frames.isEmpty && layer.mask?.frame != bounds) else { return }
+        let revealing = frames.isEmpty && !exclusions.isEmpty
+        exclusions = frames
+        CATransaction.begin()
+        CATransaction.setDisableActions(true)
+        defer {
+            CATransaction.commit()
+            // 切回时立即提交解除裁剪，避免等待下一轮视频刷新。连续拖动不强制刷新合成。
+            if revealing { CATransaction.flush() }
+        }
+        guard !frames.isEmpty else { layer.mask = nil; return }
+        let mask = CAShapeLayer()
+        mask.frame = bounds
+        var visible = CGPath(rect: bounds, transform: nil)
+        for frame in frames {
+            visible = visible.subtracting(CGPath(rect: frame, transform: nil))
+        }
+        mask.path = visible
+        layer.mask = mask
+    }
+
     override func layout() {
         super.layout()
         CATransaction.begin()
@@ -167,6 +203,7 @@ final class VideoSurface: NSView {
         video?.frame = bounds
         outgoing?.frame = bounds
         still?.frame = bounds
+        if !exclusions.isEmpty { excludePanels(exclusions) }
         tip.frame = NSRect(x: max(8, bounds.width - 114), y: max(4, bounds.height - 45), width: 96, height: 24)
         CATransaction.commit()
     }
@@ -232,6 +269,13 @@ final class Movie: ObservableObject {
         loopOffset = offset
         view.onSkip = { [weak self] in self?.skip() }
         start(intro && rule.intro.playable ? .intro : .loop)
+    }
+
+    /// 开场期间只改背景开关时，交接到最新设置即可。关闭正在播放的开场则立即放行鼠标。
+    func updateIntroEffects(_ updated: BindingRule) {
+        guard phase == .intro, rule?.id == updated.id else { return }
+        rule = updated
+        if !updated.intro.playable { skip() }
     }
 
     /// 预览只播放选中的片段，记录原始开关，避免调节透明度时意外切回两段播放。

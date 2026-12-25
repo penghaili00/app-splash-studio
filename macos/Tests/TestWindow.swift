@@ -57,6 +57,12 @@ final class TestWindow: NSObject, NSApplicationDelegate {
             window.deminiaturize(nil)
             window.makeKeyAndOrderFront(nil)
             NSApp.activate(ignoringOtherApps: true)
+        case "picker":
+            // 用系统真实的选文件面板复现同进程遮挡。只在本轮临时目录展示，测试结束自动取消。
+            let picker = NSOpenPanel()
+            picker.directoryURL = URL(fileURLWithPath: CommandLine.arguments[1]).deletingLastPathComponent()
+            extra = picker
+            picker.beginSheetModal(for: window) { _ in }
         case "second", "dialog", "viewer":
             // 同一进程的查看器可能比聊天主窗更大，不能靠面积选取。
             let size: NSSize
@@ -72,7 +78,8 @@ final class TestWindow: NSObject, NSApplicationDelegate {
             secondary.makeKeyAndOrderFront(nil)
             extra = secondary
         case "close":
-            extra?.close()
+            if let picker = extra as? NSOpenPanel { picker.cancel(nil) }
+            else { extra?.close() }
             extra = nil
             window.makeKeyAndOrderFront(nil)
         case "quit": NSApp.terminate(nil)

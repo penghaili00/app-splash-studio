@@ -107,7 +107,8 @@ enum MacFlow {
         }
         let exitOnly = CommandLine.arguments.contains("--exit")
         let spaces = CommandLine.arguments.contains("--spaces")
-        if exitOnly || spaces { row.onlyMainWindow = true }
+        let minimize = CommandLine.arguments.contains("--minimize")
+        if exitOnly || spaces || minimize { row.onlyMainWindow = true }
         else { row.intro.file = clip }
         row.loop.file = clip
         var prefs = Preferences()
@@ -121,6 +122,15 @@ enum MacFlow {
         let output = monitor.playback(for: row.id)
         let panel = output.panel
         let movie = output.movie
+        if minimize {
+            // 测试程序可能先于自己的窗口完成启动。仅让本轮宿主在建窗后再确认一次主窗和焦点。
+            try command("restore")
+            _ = host?.activate(options: [.activateIgnoringOtherApps])
+            try await expect("最小化前背景已经播放") { panel.isVisible && movie.ready && movie.position > 0.15 }
+            try await verifyMinimize(output, row: row)
+            try await verifyExit(output, id: row.id)
+            return
+        }
         if spaces {
             try await verifySpaceReturn(output, id: row.id)
             return
@@ -156,7 +166,19 @@ enum MacFlow {
         try await expect("循环解码进行中") { movie.position > 0.15 }
         try await expect("循环命中底层目标") { NSWindow.windowNumber(at: NSPoint(x: panel.frame.midX, y: panel.frame.midY), belowWindowWithWindowNumber: 0) == original.number }
         if switching {
-            try await verifyFocus(output, id: row.id)
+            try await verifyNeighborSpace(output)
+            try await verifySettingsCover(output, row: row)
+            try await verifyPicker(output)
+            if NSScreen.screens.count > 1 {
+                // 在另一屏复现同屏遮挡后切回，顺便确认移动主窗不重建现有背景。
+                let screen = panel.screen
+                let layer = movie.view.video
+                try command("screen")
+                try await expect("移动到另一显示器保留原背景") {
+                    panel.screen != screen && panel.frame == output.observed?.frame && movie.view.video === layer
+                }
+            }
+            try await verifyFocus(output, row: row)
             monitor.replay(row.id)
             try await expect("重播进入开场") { movie.ready && movie.phase == .intro && panel.isVisible }
             guard let replay = movie.view.video else { throw Failure(reason: "重播没有画面") }
@@ -210,7 +232,7 @@ enum MacFlow {
         monitor.togglePause(row.id)
         try await expect("手动暂停") { movie.paused }
         try command("minimize")
-        try await expect("最小化隐藏并释放播放器") { !panel.isVisible && !movie.hasPlayer }
+        try await expect("持续最小化后隐藏并释放播放器") { !panel.isVisible && !movie.hasPlayer }
         try command("restore")
         try await expect("恢复后保持手动暂停") { panel.isVisible && movie.phase == .loop && movie.paused }
         monitor.togglePause(row.id)
@@ -346,8 +368,154 @@ enum MacFlow {
         print("PASS 开场连续淡出，背景已接入，旧播放器已释放")
     }
 
+    /// 用真实选文件面板验证主窗保留背景，停留时间超过附件缓存，不能只检查关闭后的最终画面。
+    static func verifyPicker(_ output: WindowPlayback) async throws {
+        let panel = output.panel
+        let movie = output.movie
+        let layer = movie.view.video
+        let plays = movie.showCount
+        guard let main = output.observed else { throw Failure(reason: "选文件前主窗未就绪") }
+        try command("picker")
+        // 只看本轮测试宿主的普通窗口，面板编号来自窗口服务器，不依赖标题或语言。
+        func picker() -> WindowInfo? {
+            WindowSource.capture(overlays: [panel.windowNumber], front: main.pid)?.windows.first {
+                $0.pid == main.pid && $0.number != main.number && $0.frame.width >= 300 && $0.frame.height >= 180
+            }
+        }
+        // iCloud 侧栏初始化可能耗时几十秒。只给系统创建阶段留出余量，不放宽背景排序的验收时限。
+        try await expect("系统文件面板出现", timeout: 50) { picker() != nil }
+        guard let dialog = picker() else { throw Failure(reason: "选文件窗口消失") }
+        // 系统将面板和主窗成组排序。检查实际显示路径和鼠标命中，不能仅用窗口编号推断遮挡。
+        func clearDialog() -> Bool {
+            guard let sheet = picker(), let mask = movie.view.layer?.mask as? CAShapeLayer,
+                  let path = mask.path, mask.frame == movie.view.bounds else { return false }
+            let center = CGPoint(x: sheet.frame.midX, y: sheet.frame.midY)
+            let local = CGPoint(x: center.x - main.frame.minX, y: center.y - main.frame.minY)
+            let top = CGPoint(x: main.frame.width / 2, y: main.frame.height - 10)
+            return !path.contains(local) && path.contains(top) &&
+                NSWindow.windowNumber(at: center, belowWindowWithWindowNumber: 0) == sheet.number
+        }
+        try await expect("文件面板可操作，主窗露出的部分保留背景", timeout: 0.7) {
+            panel.isVisible && panel.ignoresMouseEvents && clearDialog() &&
+                overlayIsAbove(panel, main.number) && output.observed?.number == main.number
+        }
+        let time = movie.position
+        try await Task.sleep(nanoseconds: 2_200_000_000)
+        guard picker()?.number == dialog.number, panel.isVisible, panel.frame == main.frame, movie.ready,
+              movie.showCount == plays, movie.view.video === layer, !movie.paused, abs(movie.position - time) > 0.1,
+              clearDialog(), overlayIsAbove(panel, main.number) else {
+            throw Failure(reason: "选择文件期间背景被撤销、停播或盖住面板")
+        }
+        try command("close")
+        try await expect("取消选文件后原图层继续播放") {
+            picker() == nil && movie.view.layer?.mask == nil && panel.isVisible && movie.view.video === layer && movie.showCount == plays &&
+                !movie.paused && panel.level == .floating && output.observed?.number == main.number
+        }
+    }
+
+    /// 用右侧屏幕的原生全屏动画重现向左滑动。只操作测试窗，左侧原背景不能出现移动的黑块。
+    static func verifyNeighborSpace(_ output: WindowPlayback) async throws {
+        let panel = output.panel, movie = output.movie
+        guard NSScreen.screensHaveSeparateSpaces,
+              let left = NSScreen.screens.min(by: { $0.frame.minX < $1.frame.minX }),
+              let right = NSScreen.screens.first(where: { $0.frame.minX >= left.frame.maxX }) else { return }
+        if panel.screen != left {
+            try command("screen")
+            try await expect("测试主窗位于左屏") { panel.screen == left && panel.frame == output.observed?.frame }
+        }
+        let layer = movie.view.video, count = movie.showCount
+        let rect = right.visibleFrame.insetBy(dx: 90, dy: 70)
+        // 全屏窗从屏幕右侧进入，留在原桌面的普通窗才会随桌面向左滑动。
+        let sliding = NSWindow(contentRect: rect, styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        sliding.isReleasedWhenClosed = false
+        sliding.title = "随右屏桌面移动的测试窗"
+        sliding.makeKeyAndOrderFront(nil)
+        defer { sliding.close() }
+        let cover = NSWindow(contentRect: rect.insetBy(dx: 80, dy: 60), styleMask: [.titled, .resizable], backing: .buffered, defer: false)
+        cover.collectionBehavior = [.fullScreenPrimary]
+        cover.title = "右屏独立桌面测试"
+        cover.isReleasedWhenClosed = false
+        defer { cover.close() }
+        cover.makeKeyAndOrderFront(nil)
+        NSApp.activate(ignoringOtherApps: true)
+        try await expect("右屏测试窗就绪，左屏背景继续播放") {
+            cover.isKeyWindow && cover.screen == right && !movie.paused && movie.view.layer?.mask == nil
+        }
+        let original = panel.frame
+        var failures = 0, shifted = 0
+        for entering in [true, false] {
+            cover.toggleFullScreen(nil)
+            let start = ProcessInfo.processInfo.systemUptime
+            repeat {
+                if let desktop = WindowSource.capture(overlays: [panel.windowNumber], front: getpid()),
+                   desktop.windows.contains(where: { $0.number == sliding.windowNumber && $0.frame.intersects(original) }) {
+                    shifted += 1
+                }
+                if panel.frame != original || !panel.isVisible || movie.view.video !== layer ||
+                    movie.showCount != count || movie.paused || movie.view.layer?.mask != nil { failures += 1 }
+                try await Task.sleep(nanoseconds: 6_000_000)
+            } while ProcessInfo.processInfo.systemUptime - start < 1.15
+            guard cover.styleMask.contains(.fullScreen) == entering else { throw Failure(reason: "测试窗未完成原生桌面切换") }
+        }
+        print("右屏动画进入左屏坐标的采样", shifted, "左屏异常采样", failures)
+        guard shifted > 0 || NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { throw Failure(reason: "未采集到桌面跨屏平移动画") }
+        guard failures == 0 else { throw Failure(reason: "右屏切换桌面影响了左屏背景") }
+        cover.close()
+        _ = host?.activate(options: [.activateIgnoringOtherApps])
+        try await expect("切换相邻桌面后仍用原播放器") { host?.isActive == true && movie.showCount == count && !movie.paused }
+    }
+
+    /// 设置窗属于本管理器，可以在原背景前自然遮挡。切回之前就不能有矩形缺口，不能只测恢复耗时。
+    static func verifySettingsCover(_ output: WindowPlayback, row: BindingRule) async throws {
+        let panel = output.panel, movie = output.movie
+        guard let host, let main = output.observed else { throw Failure(reason: "设置窗测试缺少宿主") }
+        let layer = movie.view.video, plays = movie.showCount
+        let frame = NSRect(x: panel.frame.midX - 160, y: panel.frame.midY - 110, width: 380, height: 240)
+        let settings = StudioWindow(contentRect: frame, styleMask: [.titled, .closable, .resizable], backing: .buffered, defer: false)
+        settings.title = "管理器遮挡测试"
+        settings.isReleasedWhenClosed = false
+        defer { settings.close() }
+        for round in 1...4 {
+            settings.makeKeyAndOrderFront(nil)
+            NSApp.activate(ignoringOtherApps: true)
+            try await expect("设置窗在前，背景仍是完整的一帧", timeout: 1.5) {
+                settings.isKeyWindow && movie.paused && overlayIsAbove(settings, panel.windowNumber) &&
+                    overlayIsAbove(panel, main.number) && movie.view.layer?.mask == nil
+            }
+            // 重启管理器时没有历史主窗编号。使用同一份系统列表模拟初次定位，必须在切回之前识别主窗。
+            if round == 1 {
+                guard let desktop = WindowSource.capture(overlays: [panel.windowNumber], front: getpid()),
+                      let cold = WindowSource.front(in: desktop, pid: main.pid, rule: row, pinned: nil),
+                      cold.window.number == main.number, cold.frozen, cold.exclusions.isEmpty else {
+                    throw Failure(reason: "启动时设置窗挡住主窗，背景要等第一次点击才出现")
+                }
+                print("PASS 首次定位时设置窗下的主窗也能保留完整定格")
+            }
+            try await Task.sleep(nanoseconds: 250_000_000)
+            if round.isMultiple(of: 2) {
+                // 从应用原路径打开已经运行的测试程序，覆盖系统重开和单纯激活两条路径。
+                let url = folder.appendingPathComponent("WindowSample.app")
+                Task { @MainActor in
+                    _ = try await NSWorkspace.shared.openApplication(at: url, configuration: NSWorkspace.OpenConfiguration())
+                }
+            } else { _ = host.activate(options: [.activateIgnoringOtherApps]) }
+            let start = ProcessInfo.processInfo.systemUptime
+            repeat {
+                guard panel.isVisible, movie.showCount == plays, movie.view.video === layer,
+                      movie.view.layer?.mask == nil, movie.view.layer?.presentation()?.mask == nil,
+                      overlayIsAbove(panel, main.number) else { throw Failure(reason: "切回时出现设置窗大小的裁剪或整层闪断") }
+                try await Task.sleep(nanoseconds: 2_000_000)
+                if ProcessInfo.processInfo.systemUptime - start > 1.5 { throw Failure(reason: "切回后设置窗未让出前台") }
+            } while !host.isActive || movie.paused || settings.level != .normal ||
+                    !overlayIsAbove(panel, main.number) || overlayIsAbove(settings, main.number) ||
+                    ProcessInfo.processInfo.systemUptime - start < 0.22
+            print("PASS 第", round, "轮设置窗退回普通层，背景全程没有矩形缺口")
+        }
+    }
+
     /// 用同一测试窗先遮住目标的一部分，再移至另一屏。核对真实窗口顺序和播放进度。
-    static func verifyFocus(_ output: WindowPlayback, id: UUID) async throws {
+    static func verifyFocus(_ output: WindowPlayback, row: BindingRule) async throws {
+        let id = row.id
         let panel = output.panel
         let movie = output.movie
         let count = movie.showCount
@@ -359,10 +527,16 @@ enum MacFlow {
         focus.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
         defer { focus.close() }
-        try await expect("同屏失焦后原画面静止且位于前台窗口下方", timeout: 2) {
+        // 前台窗盖住的区域必须完全透明，露在外面的背景依旧可见。整个过程不允许主窗压住背景。
+        func respectsCover() -> Bool {
+            guard let mask = movie.view.layer?.mask as? CAShapeLayer, let path = mask.path else { return false }
+            let middle = CGPoint(x: focus.frame.midX - panel.frame.minX, y: focus.frame.midY - panel.frame.minY)
+            return panel.level == .floating && panel.ignoresMouseEvents && overlayIsAbove(panel, target) &&
+                !path.contains(middle) && path.contains(CGPoint(x: 40, y: 40))
+        }
+        try await expect("同屏失焦保留原层级，只裁去前台窗遮挡的部分", timeout: 2) {
             NSApp.isActive && focus.isKeyWindow && movie.paused && !monitor.paused(id) &&
-                panel.isVisible && panel.ignoresMouseEvents && overlayIsAbove(focus, panel.windowNumber) &&
-                overlayIsAbove(panel, target)
+                panel.isVisible && respectsCover()
         }
         let time = movie.position
         try await Task.sleep(nanoseconds: 2_150_000_000)
@@ -370,6 +544,15 @@ enum MacFlow {
             throw Failure(reason: "同屏失焦后画面超时消失或仍在前进")
         }
         print("PASS 超过附件缓存时限仍保持同一帧")
+        // 激活通知和窗口置前不是原子操作。将真实遮挡列表与先到的焦点通知组合，不能让背景短暂撤下。
+        guard let original = output.observed,
+              let pending = WindowSource.capture(overlays: [panel.windowNumber], front: original.pid),
+              let retained = WindowSource.front(in: pending, pid: original.pid, rule: row, pinned: target,
+                                                overlay: panel.windowNumber, previous: original),
+              retained.window.number == target, retained.frozen else {
+            throw Failure(reason: "切回时激活先于窗口置前，原背景被撤下或盖到前台")
+        }
+        print("PASS 激活先到时原背景仍在遮挡窗下")
         if let other = NSScreen.screens.first(where: { $0 != panel.screen }) {
             focus.setFrameOrigin(NSPoint(x: other.visibleFrame.midX - 205, y: other.visibleFrame.midY - 130))
             try await expect("焦点移到另一屏后原屏恢复播放，不重载") {
@@ -377,22 +560,126 @@ enum MacFlow {
                     movie.showCount == count && abs(movie.position - time) > 0.1
             }
             focus.setFrameOrigin(frame.origin)
-            try await expect("前台窗移回同屏再次定格") { movie.paused && panel.isVisible }
+            try await expect("前台窗移回同屏再次定格") { movie.paused && panel.isVisible && respectsCover() }
         }
-        let frozen = movie.position
-        _ = host.activate(options: [.activateIgnoringOtherApps])
-        try await expect("切回原窗延续进度且不重播") {
-            host.isActive && panel.isVisible && !movie.paused && movie.showCount == count && movie.position > frozen + 0.06
+        let layer = movie.view.video
+        // 连续模拟被其他普通窗口盖住后再次激活。每轮先等短时刷新结束，再采样整段置前过程。
+        for round in 1...5 {
+            if round > 1 {
+                focus.makeKeyAndOrderFront(nil)
+                NSApp.activate(ignoringOtherApps: true)
+                try await expect("再次遮住原主窗") {
+                    NSApp.isActive && movie.paused && respectsCover()
+                }
+            }
+            try await Task.sleep(nanoseconds: 400_000_000)
+            let frozen = movie.position
+            _ = host.activate(options: [.activateIgnoringOtherApps])
+            let deadline = ProcessInfo.processInfo.systemUptime + 2
+            var coveredAt: TimeInterval?
+            var gap: TimeInterval = 0
+            while ProcessInfo.processInfo.systemUptime < deadline {
+                guard panel.isVisible, panel.level == .floating, movie.view.video === layer, movie.showCount == count else {
+                    throw Failure(reason: "切回过程中背景撤下或重载")
+                }
+                guard overlayIsAbove(panel, target) else { throw Failure(reason: "切回时主窗压住整层背景") }
+                if !overlayIsAbove(focus, target) && movie.view.layer?.mask != nil {
+                    if coveredAt == nil { coveredAt = ProcessInfo.processInfo.systemUptime }
+                } else {
+                    if let start = coveredAt {
+                        gap = max(gap, ProcessInfo.processInfo.systemUptime - start)
+                        coveredAt = nil
+                    }
+                    if host.isActive && !movie.paused && panel.level == .floating { break }
+                }
+                try await Task.sleep(nanoseconds: 2_000_000)
+            }
+            print("第", round, "轮切回时局部遮挡解除毫秒", Int(gap * 1000))
+            guard coveredAt == nil, gap < 1.0 / 30 else { throw Failure(reason: "切回时局部遮挡保留超过 33 毫秒") }
+            try await expect("切回原窗延续进度且不重播") {
+                host.isActive && panel.isVisible && !movie.paused && movie.showCount == count && abs(movie.position - frozen) > 0.06
+            }
         }
         monitor.togglePause(id)
         focus.makeKeyAndOrderFront(nil)
         NSApp.activate(ignoringOtherApps: true)
-        try await expect("手动暂停后切走仍保留当前帧") { NSApp.isActive && panel.isVisible && panel.level == .normal && movie.paused }
+        try await expect("手动暂停后切走仍保留当前帧") { NSApp.isActive && panel.isVisible && respectsCover() && movie.paused }
         _ = host.activate(options: [.activateIgnoringOtherApps])
         try await expect("切回不能覆盖手动暂停") {
-            host.isActive && panel.isVisible && panel.level == .floating && movie.paused && monitor.paused(id)
+            host.isActive && panel.isVisible && movie.view.layer?.mask == nil && movie.paused && monitor.paused(id)
         }
         monitor.togglePause(id)
+    }
+
+    /// 实测系统程序坞的收起和还原。既检查动画中途的可见图层，也检查最终进度，避免只测终态漏过拖影。
+    static func verifyMinimize(_ output: WindowPlayback, row: BindingRule) async throws {
+        let panel = output.panel, movie = output.movie
+        guard let main = output.observed, let layer = movie.view.video else { throw Failure(reason: "缺少最小化测试主窗") }
+        let plays = movie.showCount
+        let clock = ProcessInfo.processInfo
+        // 仅查询本轮宿主的窗口元数据。最小化完成时列表仍可能保留原始尺寸，必须同时检查可见标记。
+        func onScreen() -> CGRect? {
+            let rows = CGWindowListCopyWindowInfo(.optionIncludingWindow, CGWindowID(main.number)) as? [[String: Any]]
+            guard let info = rows?.first, info[kCGWindowIsOnscreen as String] as? Bool == true,
+                  let rect = info[kCGWindowBounds as String] as? [String: CGFloat],
+                  let x = rect["X"], let y = rect["Y"], let w = rect["Width"], let h = rect["Height"] else { return nil }
+            return WindowPolicy.cocoa(CGRect(x: x, y: y, width: w, height: h), primaryHeight: NSScreen.screens[0].frame.height)
+        }
+        try command("minimize")
+        let start = clock.systemUptime
+        var moving: Double?, gone: Double?
+        var trails = 0, samples = 0
+        while let actual = onScreen() {
+            if actual != main.frame {
+                if moving == nil { moving = clock.systemUptime }
+                if gone == nil && !panel.isVisible { gone = clock.systemUptime }
+                if panel.isVisible && (actual.width < main.frame.width * 0.6 || panel.frame.width < main.frame.width * 0.85) {
+                    trails += 1
+                }
+                samples += 1
+            }
+            guard clock.systemUptime - start < 2 else { throw Failure(reason: "系统未收起测试窗") }
+            try await Task.sleep(nanoseconds: 4_000_000)
+        }
+        print("收起采样", samples, "拖影采样", trails, "开始变化至撤层毫秒", Int(((gone ?? clock.systemUptime) - (moving ?? start)) * 1000))
+        guard trails == 0 else { throw Failure(reason: "背景矩形跟着程序坞动画一起收缩") }
+        try await expect("短时最小化暂停并保留画面", timeout: 0.4) {
+            !panel.isVisible && panel.ignoresMouseEvents && movie.ready && movie.paused && movie.view.video === layer
+        }
+        let frozen = movie.position
+        try await Task.sleep(nanoseconds: 260_000_000)
+        guard abs(movie.position - frozen) < 0.04 && !monitor.paused(row.id) else { throw Failure(reason: "缓存期间仍在播放或改写了手动暂停") }
+        try command("restore")
+        let returning = clock.systemUptime
+        var stable: Double?, shown: Double?, faded = false
+        let opacity = Float(row.loop.opacity / 100)
+        while clock.systemUptime - returning < 1.5 {
+            let actual = onScreen()
+            if actual == main.frame && stable == nil { stable = clock.systemUptime }
+            if panel.isVisible {
+                guard panel.frame == main.frame, actual == main.frame, movie.view.video === layer, movie.showCount == plays else {
+                    throw Failure(reason: "还原中途显示了变形背景或重建了原播放器")
+                }
+                if shown == nil { shown = clock.systemUptime }
+                if let alpha = layer.presentation()?.opacity {
+                    if alpha > 0.001 && alpha < opacity - 0.001 { faded = true }
+                    if faded && abs(alpha - opacity) < 0.001 && !movie.paused { break }
+                }
+            }
+            try await Task.sleep(nanoseconds: 4_000_000)
+        }
+        guard let stable, let shown, shown - stable < 0.1, faded, !movie.paused,
+              abs(layer.opacity - opacity) < 0.001 else { throw Failure(reason: "未及时淡入至原透明度") }
+        print("PASS 还原复用同一播放器并淡入，窗口稳定至挂载毫秒", Int((shown - stable) * 1000))
+        // 长时间收起后必须释放解码器。手动暂停保留到再次显示，用户选择继续后才播放。
+        monitor.togglePause(row.id)
+        try command("minimize")
+        try await expect("持续最小化释放播放器", timeout: 3.6) { !panel.isVisible && !movie.hasPlayer && !movie.ready }
+        try command("restore")
+        try await expect("长时间最小化后恢复仍保持手动暂停") {
+            panel.isVisible && panel.frame == main.frame && movie.ready && movie.paused && monitor.paused(row.id) && movie.showCount == plays + 1
+        }
+        monitor.togglePause(row.id)
     }
 
     /// 查看器和最小化不属于同屏切窗。单独验证它们会撤层，以及仅开场时最终回到原生界面。
@@ -405,7 +692,7 @@ enum MacFlow {
         try command("close")
         try await expect("关闭查看器接回原画面") { panel.isVisible && !movie.paused && movie.showCount == plays }
         try command("minimize")
-        try await expect("最小化立即释放播放器") { !panel.isVisible && !movie.hasPlayer }
+        try await expect("持续最小化后释放播放器") { !panel.isVisible && !movie.hasPlayer }
         try command("restore")
         try await expect("还原窗口后直接恢复背景") { panel.isVisible && movie.phase == .loop && movie.ready }
 

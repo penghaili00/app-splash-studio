@@ -173,17 +173,103 @@ struct Session {
     }
 }
 
-/// 系统返回的可见普通窗口，坐标以主屏左上角为原点，单位为逻辑点。
+/// 同一主窗进入和离开程序坞的过渡。所有时间用单调时钟的秒数，不依赖程序坞位置或系统偏好。
+struct DockMotion {
+    /// 正常跟随、开始淡出、动画中、短时缓存、到期释放、重新显示。
+    enum Step { case follow, fade, wait, park, release, resume }
+    /// 记录单边变化的起点。神奇效果可能先把窗口向程序坞方向拉宽，再开始收缩。
+    private var lead: (frame: CGRect, at: TimeInterval)?
+    /// 系统变形前的正常窗口位置。进入动画后不再用中途矩形更新浮层位置。
+    private var origin: CGRect?
+    private var last: CGRect?
+    private var changedAt: TimeInterval = 0
+    var active: Bool { origin != nil }
+    static let fadeSeconds: TimeInterval = 0.028
+
+    /// 仅传入同一进程、同一编号的窗口。已确认离开当前屏幕时传 nil，桌面滑动由调用方提前排除。
+    mutating func sample(from old: CGRect, to frame: CGRect?, dragging: Bool, now: TimeInterval) -> Step {
+        if let origin {
+            if last != frame { last = frame; changedAt = now }
+            guard let frame else { return now - changedAt < 2 ? .park : .release }
+            // 回到原位置无需再等。分辨率或布局变了时，等新位置稳定 50 毫秒，避免在还原过程中提早闪现。
+            guard frame == origin || now - changedAt >= 0.05 else { return .wait }
+            self = DockMotion()
+            return .resume
+        }
+        if let lead, now - lead.at > 0.10 { self.lead = nil }
+        if let frame {
+            if dragging { lead = nil; return .follow }
+            guard frame != old else { return .follow }
+            let base = lead?.frame ?? old
+            // 普通跨屏平移不改变尺寸。缩放效果会同时移动两条对边，神奇效果也可能先向一边连续拉伸。
+            let horizontal = min(abs(frame.minX - base.minX), abs(frame.maxX - base.maxX))
+            let vertical = min(abs(frame.minY - base.minY), abs(frame.maxY - base.maxY))
+            let stretching = lead != nil && ((frame.width - old.width) * (old.width - base.width) > 0 ||
+                                              (frame.height - old.height) * (old.height - base.height) > 0)
+            guard frame.size != base.size && (horizontal > 1 || vertical > 1 || stretching) else {
+                lead = frame.size == old.size ? nil : (old, now)
+                return .follow
+            }
+        }
+        origin = lead?.frame ?? old
+        last = frame
+        changedAt = now
+        return frame == nil ? .park : .fade
+    }
+}
+
+/// 系统返回的可见普通窗口，转换为 AppKit 全局坐标，单位为逻辑点。
 struct WindowInfo: Equatable {
     let number: Int
     let pid: Int32
     let frame: CGRect
     /// 窗口自身的不透明度，取值 0 到 1。系统未提供时按正常显示处理。
     var alpha: CGFloat = 1
+    /// 管理器的设置窗在获得焦点时由系统排在背景上方，计算定格时仍计入遮挡，但无需挖空画面。
+    var coversNatively = false
 }
 
 /// 只使用进程归属、窗口前后关系和几何特征，不看标题或内容。
 enum WindowPolicy {
+    /// 只对系统桌面图标层调用。桌面切换会把整屏的窗口坐标平移到邻屏，屏幕本身的位置保持不变。
+    static func slidingDesktop(_ frame: CGRect, screens: [CGRect]) -> Bool {
+        guard !screens.contains(frame) else { return false }
+        return screens.contains { screen in
+            frame.size == screen.size && frame.minY == screen.minY && abs(frame.minX - screen.minX) > 1
+        }
+    }
+
+    /// 屏幕边缘可能出现不足一个逻辑点的坐标误差，选窗与播放状态必须使用相同的遮挡门槛。
+    static func overlaps(_ a: CGRect, _ b: CGRect) -> Bool {
+        let overlap = a.intersection(b)
+        return !overlap.isNull && overlap.width > 1 && overlap.height > 1
+    }
+
+    /// 贴在编辑器顶部的同进程辅助窗可能重叠出现。识别主窗和寻找文件面板时都要跳过它们。
+    static func topAccessory(_ item: WindowInfo, of main: WindowInfo) -> Bool {
+        let rect = item.frame, host = main.frame
+        return item.pid == main.pid && rect.width < 480 && rect.height < 300 &&
+            rect.width * 2 <= host.width && rect.height * 2 <= host.height &&
+            host.contains(rect) && abs(rect.maxY - host.maxY) <= 1
+    }
+
+    /// 已经显示背景的主窗被同进程的文件面板部分遮挡时，保留原窗，绝不把背景移到面板上。
+    /// 系统的窗口列表没有对话框类型，只按普通窗口顺序和露出的主窗区域判断，不读取标题或申请辅助功能。
+    static func behindPanel(_ windows: [WindowInfo], owner: Int32, previous: WindowInfo?) -> WindowInfo? {
+        guard let previous, previous.pid == owner,
+              let index = windows.firstIndex(where: { $0.pid == owner && $0.number == previous.number }),
+              index > 0 else { return nil }
+        let main = windows[index]
+        guard main.frame.width >= 300, main.frame.height >= 180,
+              let panel = windows[..<index].last(where: {
+                  $0.pid == owner && $0.frame.width >= 300 && $0.frame.height >= 180 && !topAccessory($0, of: main)
+              }) else { return nil }
+        // 排除普通小提示和盖满原窗的查看器。选文件的面板可以比主窗宽，不能要求其完全落在主窗内。
+        guard panel.frame.width >= 480, panel.frame.height >= 300, panel.frame.intersects(main.frame),
+              !panel.frame.contains(main.frame.insetBy(dx: 8, dy: 8)) else { return nil }
+        return main
+    }
+
     /// 输入按从前到后的顺序排列。遇到可能的遮挡、挂靠面板或模态窗时撤层。
     static func choose(_ windows: [WindowInfo], owner: Int32,
                        onlyMain: Bool = false, pinned: Int? = nil) -> WindowInfo? {
@@ -192,13 +278,24 @@ enum WindowPolicy {
         func isCandidate(_ window: WindowInfo) -> Bool {
             window.pid == owner && window.frame.width >= 300 && window.frame.height >= 180
         }
-        guard let index = windows.firstIndex(where: { anchored ? isCandidate($0) : $0.pid == owner }),
+        guard var index = windows.firstIndex(where: { anchored ? isCandidate($0) : $0.pid == owner }),
               windows[index].frame.width >= 300, windows[index].frame.height >= 180 else { return nil }
+        // Codex 可在顶边同时挂多扇普通层辅助窗。仅当下方有同进程、完整包含它们的主窗时跳过，
+        // 不能仅按「窗口较小」放行，否则独立查看器、对话框及已最小化的主窗会被误认。
+        if onlyMain, windows[index].frame.width < 480, windows[index].frame.height < 300,
+           let parent = windows.indices.dropFirst(index + 1).first(where: {
+               isCandidate(windows[$0]) && windows[$0].frame.width >= 480 && windows[$0].frame.height >= 300
+           }) {
+            let attached = windows[index..<parent].allSatisfy { item in
+                !isCandidate(item) || topAccessory(item, of: windows[parent])
+            }
+            if attached { index = parent }
+        }
         let primary = windows[index]
         if windows.prefix(index).contains(where: {
-            if anchored && $0.pid == owner { return false }
-            let overlap = $0.frame.intersection(primary.frame)
-            return !overlap.isNull && overlap.width > 1 && overlap.height > 1
+            // 同进程的前置窗若不符合上面的贴边规则，已在选候选时被保留为第一扇窗。
+            if onlyMain && $0.pid == owner { return false }
+            return overlaps($0.frame, primary.frame)
         }) { return nil }
         // 已锁定的主窗可任意缩放。即使原窗暂时不可见，也不能把大图当成新主窗。
         if onlyMain {

@@ -1,5 +1,5 @@
 #!/bin/bash
-# 使用方法：bash macos/test.sh 绝对路径的临时目录 [flow|editor|exit|switching|spaces]。除 editor 外的图形测试会短暂显示自建窗口。
+# 使用方法：bash macos/test.sh 绝对路径的临时目录 [flow|editor|exit|switching|spaces|minimize]。除 editor 外的图形测试会短暂显示自建窗口。
 set -euo pipefail
 src="$(cd "$(dirname "$0")" && pwd)"
 out="$1"
@@ -14,7 +14,7 @@ compiler="$(xcrun --find swiftc)"
 options=(-sdk "$(xcrun --show-sdk-path)" -target "$(uname -m)-apple-macosx13.0" -module-cache-path "$out/Cache" -parse-as-library)
 "$compiler" "${options[@]}" "$src/Sources/Rules.swift" "$src/Sources/Preferences.swift" "$src/Tests/RulesTests.swift" -o RulesTests
 ./RulesTests
-if [[ "${2:-}" != flow && "${2:-}" != editor && "${2:-}" != exit && "${2:-}" != switching && "${2:-}" != spaces ]]; then exit 0; fi
+if [[ "${2:-}" != flow && "${2:-}" != editor && "${2:-}" != exit && "${2:-}" != switching && "${2:-}" != spaces && "${2:-}" != minimize ]]; then exit 0; fi
 # 独立目录与测试标识隔离素材、动作和启动会话，不安装任何应用。
 run="$(mktemp -d "$out/run.XXXXXXXX")"
 app="$run/FixtureBundle"

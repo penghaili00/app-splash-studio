@@ -1,13 +1,106 @@
 import SwiftUI
 import ServiceManagement
 
-/// 主题色和窗口缩略图只由系统图形绘制，不读取用户桌面或预置视频。
+/// 原生控件继承系统强调色。自绘区域保留动态颜色，由 SwiftUI 按当前窗口外观解析。
 enum Palette {
-    static let accent = Color(red: 0.29, green: 0.32, blue: 0.90)
+    static let accent = Color.accentColor
     static let pane = Color(nsColor: .controlBackgroundColor)
     static let surface = Color(nsColor: .windowBackgroundColor)
     static let border = Color.primary.opacity(0.09)
-    static let gradient = LinearGradient(colors: [Color(red: 0.42, green: 0.32, blue: 0.91), Color(red: 0.15, green: 0.46, blue: 0.91)], startPoint: .topLeading, endPoint: .bottomTrailing)
+    static var gradient: AnyGradient { accent.gradient }
+}
+
+/// 将悬停位置交给窗口最外层绘制，提示不会被侧栏的滚动区域或素材卡片裁切。
+private struct HoverHint: PreferenceKey {
+    struct Target {
+        let message: String
+        let anchor: Anchor<CGRect>
+    }
+    static var defaultValue: Target? { nil }
+    static func reduce(value: inout Target?, nextValue: () -> Target?) {
+        if let target = nextValue() { value = target }
+    }
+}
+
+/// 让窗口未激活、开关禁用和可滚动列表也能收到悬停事件。只追踪可见区域，不拦截点击。
+private struct HintRegion: NSViewRepresentable {
+    @Binding var hovered: Bool
+
+    final class Area: NSView {
+        var changed: ((Bool) -> Void)?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func mouseEntered(with event: NSEvent) { changed?(true) }
+        override func mouseExited(with event: NSEvent) { changed?(false) }
+    }
+
+    func makeNSView(context: Context) -> Area {
+        let area = Area()
+        area.addTrackingArea(NSTrackingArea(rect: .zero, options: [.activeAlways, .mouseEnteredAndExited, .inVisibleRect],
+                                            owner: area, userInfo: nil))
+        return area
+    }
+
+    func updateNSView(_ area: Area, context: Context) {
+        area.changed = { hovered = $0 }
+    }
+}
+
+/// 停留片刻才显示，移开或视图消失立即取消，避免扫过列表时不断闪动。
+private struct HintSource: ViewModifier {
+    let message: String
+    @State private var hovered = false
+    @State private var visible = false
+
+    func body(content: Content) -> some View {
+        content
+            .accessibilityHint(Text(message))
+            .background(HintRegion(hovered: $hovered))
+            .task(id: hovered) {
+                guard hovered else { visible = false; return }
+                do { try await Task.sleep(nanoseconds: 350_000_000) } catch { return }
+                if !Task.isCancelled && hovered { visible = true }
+            }
+            .onDisappear { hovered = false; visible = false }
+            .anchorPreference(key: HoverHint.self, value: .bounds) { bounds in
+                hovered && visible ? HoverHint.Target(message: message, anchor: bounds) : nil
+            }
+    }
+}
+
+private extension View {
+    /// 同一份文案用于可见提示和辅助功能，避免与系统的延迟提示重叠。
+    func studioHint(_ message: String) -> some View { modifier(HintSource(message: message)) }
+}
+
+/// 根据实际文字高度在控件上下选择可用空间，宽度在窗口两侧留出边距。
+private struct HintBubble: View {
+    let target: HoverHint.Target
+
+    var body: some View {
+        GeometryReader { geometry in
+            let rect = geometry[target.anchor]
+            let size = geometry.size
+            ZStack(alignment: .topLeading) {
+                Color.clear
+                Text(target.message)
+                    .font(.callout).foregroundStyle(.primary)
+                    .lineSpacing(3).multilineTextAlignment(.leading)
+                    .frame(maxWidth: 250, alignment: .leading).fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12).padding(.vertical, 9)
+                    .background(Palette.pane, in: RoundedRectangle(cornerRadius: 9))
+                    .overlay(RoundedRectangle(cornerRadius: 9).stroke(Palette.border))
+                    .shadow(color: .black.opacity(0.18), radius: 8, y: 3)
+                    .alignmentGuide(.leading) { box in
+                        -max(8, min(rect.midX - box.width / 2, size.width - box.width - 8))
+                    }
+                    .alignmentGuide(.top) { box in
+                        let below = rect.maxY + 7
+                        return below + box.height <= size.height - 8 ? -below : box.height + 7 - rect.minY
+                    }
+            }
+        }
+        .allowsHitTesting(false).accessibilityHidden(true)
+    }
 }
 
 /// 应用列表、全局控制和当前应用编辑页。实际用户应用图标只在运行时本机加载。
@@ -41,6 +134,9 @@ struct StudioView: View {
         }
         .tint(Palette.accent)
         .frame(minWidth: 930, minHeight: 660)
+        .overlayPreferenceValue(HoverHint.self) { target in
+            if let target { HintBubble(target: target) }
+        }
     }
 
     private var sidebar: some View {
@@ -53,16 +149,21 @@ struct StudioView: View {
                 }
             }.padding(.top, 8).padding(.horizontal, 6)
             HStack {
-                Text("我的应用").font(.subheadline.bold()).foregroundStyle(.secondary)
-                Text("\(model.prefs.rules.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                HStack {
+                    Text("我的应用").font(.subheadline.bold()).foregroundStyle(.secondary)
+                    Text("\(model.prefs.rules.count)").font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                }.contentShape(Rectangle())
+                    .studioHint("这里列出已绑定的应用。点击应用可单独设置开场和背景，点击右侧的加号可添加应用。")
                 Spacer()
                 Button { model.chooseApp() } label: { Image(systemName: "plus") }
-                    .help("添加应用").keyboardShortcut("n").disabled(model.readOnly)
+                    .keyboardShortcut("n").disabled(model.readOnly)
+                    .studioHint("选择本机的 .app 添加绑定，保留原应用图标和启动方式。")
             }.padding(.horizontal, 8).padding(.top, 12)
             ScrollView {
                 VStack(spacing: 5) {
                     ForEach(model.prefs.rules) { item in
                         let selected = item.id == model.draft?.id
+                        let effective = model.prefs.effective(item)
                         Button { model.edit(item) } label: {
                             HStack(spacing: 10) {
                                 AppIcon(path: item.app.path, size: 32)
@@ -72,12 +173,12 @@ struct StudioView: View {
                                         .font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                 }
                                 Spacer(minLength: 0)
-                                Circle().fill(item.playable && !model.prefs.paused ? Color.green : Color.secondary.opacity(0.36))
+                                Circle().fill(effective.playable && !model.prefs.paused ? Color.green : Color.secondary.opacity(0.36))
                                     .frame(width: 7, height: 7)
                             }
                             .padding(10).background(selected ? Palette.accent.opacity(0.13) : .clear, in: RoundedRectangle(cornerRadius: 10))
                             .contentShape(Rectangle())
-                        }.buttonStyle(.plain).help(item.app.path)
+                        }.buttonStyle(.plain).studioHint(appHint(item, effective: effective))
                     }
                     if model.prefs.rules.isEmpty {
                         Text("添加后可在这里切换应用").font(.callout).foregroundStyle(.secondary)
@@ -91,7 +192,7 @@ struct StudioView: View {
                     get: { model.loginStatus == .enabled || model.loginStatus == .requiresApproval },
                     set: { model.changeLogin($0) }
                 )).toggleStyle(.switch).controlSize(.small)
-                    .help(PlaybackPolicy.shared.loginHelp)
+                    .studioHint(PlaybackPolicy.shared.loginHelp)
                 if model.loginStatus == .requiresApproval {
                     Button("在系统设置中允许") { SMAppService.openSystemSettingsLoginItems() }
                         .buttonStyle(.link)
@@ -100,6 +201,7 @@ struct StudioView: View {
                     Button { model.toggleAll() } label: {
                         Label(model.prefs.paused ? "全部继续" : "全部暂停", systemImage: model.prefs.paused ? "play.circle" : "pause.circle")
                     }.buttonStyle(.plain).disabled(model.readOnly)
+                        .studioHint("立即暂停或恢复所有应用的开场和背景。各应用的开关和素材设置会保留。")
                     Spacer()
                     Menu {
                         Button("查看诊断信息…") { model.reviewDiagnostics() }
@@ -112,6 +214,16 @@ struct StudioView: View {
                 }
             }.padding(.horizontal, 8).padding(.bottom, 8)
         }.padding(16).background(.regularMaterial)
+    }
+
+    /// 展示实际生效的状态，区分单独停用、全局关闭与暂停，并保留同名应用的路径线索。
+    private func appHint(_ item: BindingRule, effective: BindingRule) -> String {
+        func state(_ effect: Effect) -> String {
+            if model.prefs.paused { return "全部暂停" }
+            if !model.prefs.allows(effect) { return "全局已关" }
+            return effective.enabled && effective.segment(effect).playable ? "开启" : "关闭"
+        }
+        return "\(item.app.title) · 点击编辑此应用的设置\n开场动画：\(state(.intro))　背景：\(state(.background))\n\(item.app.path)"
     }
 
     /// 空列表下给出可立即完成的第一步，示意图内不包含任何第三方品牌或资源。
@@ -160,10 +272,10 @@ private struct Editor: View {
                 }.help(row.app.path)
                 Spacer()
                 Toggle("仅主窗口", isOn: $row.onlyMainWindow).toggleStyle(.checkbox)
-                    .help(PlaybackPolicy.shared.mainWindowHelp)
+                    .studioHint(PlaybackPolicy.shared.mainWindowHelp)
                 Toggle("启用动画", isOn: $row.enabled).toggleStyle(.switch)
                     .disabled(!row.intro.playable && !row.background.playable)
-                    .help(PlaybackPolicy.shared.enabledHelp)
+                    .studioHint(PlaybackPolicy.shared.enabledHelp)
                 Menu {
                     Button("重新选择应用…") { model.chooseApp(replacing: true) }
                     Button("移除绑定…", role: .destructive) { model.remove() }
@@ -197,6 +309,9 @@ private struct Editor: View {
                     Text("更改尚未生效").foregroundStyle(.secondary)
                 } else if !row.intro.playable && !row.background.playable {
                     Text("请选择至少一段视频").foregroundStyle(.secondary)
+                } else if !model.prefs.paused, let disabled = model.prefs.disabledEffects, !disabled.isEmpty {
+                    Text("菜单栏已关闭" + Effect.allCases.filter(disabled.contains).map(\.title).joined(separator: "和"))
+                        .foregroundStyle(.secondary)
                 } else {
                     Text(monitor.states[row.id] ?? "已保存").foregroundStyle(.secondary)
                 }
@@ -249,6 +364,8 @@ private struct ClipCard: View {
                 Spacer()
                 Toggle("使用", isOn: $segment.enabled).labelsHidden().toggleStyle(.switch)
                     .controlSize(.small).disabled(segment.file == nil && fallback == nil)
+                    .studioHint(intro ? "保存后控制当前应用的开场动画，关闭后仍可使用背景。"
+                                : "保存后控制当前应用的背景。关闭会收起画面，保留开场动画。")
             }
             HStack(spacing: 8) {
                 Button { model.chooseFile(intro: intro) } label: {

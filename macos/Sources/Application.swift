@@ -122,7 +122,7 @@ final class StudioDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
         guard let studio else { return }
         if window == nil {
             let host = NSHostingController(rootView: StudioView(model: studio, monitor: studio.monitor))
-            let settings = NSWindow(contentViewController: host)
+            let settings = StudioWindow(contentViewController: host)
             settings.title = "App Splash Studio"
             settings.styleMask = [.titled, .closable, .miniaturizable, .resizable]
             settings.setContentSize(NSSize(width: 1000, height: 710))
@@ -148,23 +148,38 @@ final class StudioDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
     func windowDidMiniaturize(_ notification: Notification) { studio?.preview.stop() }
     func windowDidResignKey(_ notification: Notification) { studio?.preview.stop() }
 
+    /// 菜单载荷直接记录画面种类和绑定编号。只有明确不带编号的顶层命令才会修改全局设置。
+    private struct EffectCommand {
+        let effect: Effect
+        let id: UUID?
+    }
+
     /// 打开菜单时再读取实际播放状态，避免越过当前绑定操作另一应用。
     func menuNeedsUpdate(_ menu: NSMenu) {
         guard let studio else { return }
         menu.removeAllItems()
-        func command(_ name: String, _ action: Selector, in parent: NSMenu, id: UUID? = nil, enabled: Bool = true) {
+        func command(_ name: String, _ action: Selector, in parent: NSMenu, id: UUID? = nil, enabled: Bool = true,
+                     effect: Effect? = nil, help: String? = nil) {
             let entry = NSMenuItem(title: name, action: action, keyEquivalent: "")
             entry.target = self
-            entry.representedObject = id
+            if let effect { entry.representedObject = EffectCommand(effect: effect, id: id) }
+            else { entry.representedObject = id }
             entry.isEnabled = enabled
+            entry.toolTip = help
             parent.addItem(entry)
         }
         command("打开 App Splash Studio…", #selector(show), in: menu)
         command("添加应用…", #selector(addApp), in: menu, enabled: !studio.readOnly && !studio.checking)
         menu.addItem(.separator())
         command(studio.prefs.paused ? "全部继续" : "全部暂停", #selector(toggleAll), in: menu, enabled: !studio.readOnly)
-        if studio.prefs.rules.contains(where: \.playable) { menu.addItem(.separator()) }
-        for row in studio.prefs.rules where row.playable {
+        for effect in Effect.allCases {
+            let action = studio.prefs.allows(effect) ? "关闭" : "恢复"
+            command(action + "所有" + effect.title, #selector(toggleEffect(_:)), in: menu,
+                    enabled: !studio.readOnly, effect: effect, help: "立即生效，保留每个应用自己的开关。恢复后仍遵循单独设置和全部暂停。")
+        }
+        // 始终保留已有绑定的入口，即使最后一段也关了，仍可从相同位置重新开启。
+        if !studio.prefs.rules.isEmpty { menu.addItem(.separator()) }
+        for row in studio.prefs.rules {
             let monitor = studio.monitor
             let id = row.id
             let title = row.app.title
@@ -176,10 +191,24 @@ final class StudioDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
             child.addItem(state)
             command("打开此应用的设置…", #selector(edit(_:)), in: child, id: id)
             child.addItem(.separator())
+            let editable = !studio.readOnly && (!studio.checking || studio.draft?.id != id)
+            command(row.enabled ? "停用此应用的全部效果" : "启用此应用的效果", #selector(toggleBinding(_:)), in: child,
+                    id: id, enabled: editable && (row.intro.playable || row.background.playable))
+            for effect in Effect.allCases {
+                let part = row.segment(effect)
+                var label = (part.enabled ? "关闭" : "开启") + effect.title
+                if part.file == nil { label = effect.title + "（未选素材）" }
+                else if part.opacity == 0 { label = effect.title + "（不透明度为零）" }
+                else if !studio.prefs.allows(effect) { label += "（全局已关）" }
+                command(label, #selector(toggleEffect(_:)), in: child, id: id, enabled: editable && row.canToggle(effect),
+                        effect: effect, help: "只更改此应用并立即保存。关闭背景会收起画面，暂停循环则保留当前帧。")
+            }
+            child.addItem(.separator())
+            let effective = studio.prefs.effective(row)
             let available = monitor.running(id) && !studio.prefs.paused
-            command("切回应用时重播一次", #selector(replay(_:)), in: child, id: id, enabled: available && row.intro.playable)
+            command("切回应用时重播一次", #selector(replay(_:)), in: child, id: id, enabled: available && effective.intro.playable)
             command(monitor.paused(id) ? "继续循环背景" : "暂停循环背景", #selector(pause(_:)), in: child,
-                    id: id, enabled: available && row.animatedBackground)
+                    id: id, enabled: available && effective.animatedBackground)
             entry.submenu = child
             menu.addItem(entry)
         }
@@ -211,6 +240,16 @@ final class StudioDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, N
     }
 
     @objc private func toggleAll() { studio?.toggleAll() }
+    @objc private func toggleBinding(_ sender: NSMenuItem) {
+        if let id = sender.representedObject as? UUID { studio?.toggleBinding(id) }
+    }
+
+    /// 仅路由本管理器创建的分段指令，失效菜单不能回退成全局开关。
+    @objc private func toggleEffect(_ sender: NSMenuItem) {
+        guard let target = sender.representedObject as? EffectCommand else { return }
+        if let id = target.id { studio?.toggleBinding(id, effect: target.effect) }
+        else { studio?.toggleGlobal(target.effect) }
+    }
     @objc private func replay(_ sender: NSMenuItem) {
         if let id = sender.representedObject as? UUID { studio?.monitor.replay(id) }
     }

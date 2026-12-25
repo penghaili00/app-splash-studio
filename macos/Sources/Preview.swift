@@ -50,7 +50,8 @@ struct PreviewBox: View {
     var body: some View {
         VStack(spacing: 0) {
             ZStack {
-                LinearGradient(colors: [Palette.accent.opacity(0.16), Color.cyan.opacity(0.13)],
+                // 预览底板也从系统强调色取色，实际视频保持原始色彩。
+                LinearGradient(colors: [Palette.accent.opacity(0.18), Palette.accent.opacity(0.05)],
                                startPoint: .topLeading, endPoint: .bottomTrailing)
                 ZStack {
                     MockWindow()

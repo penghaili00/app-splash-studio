@@ -188,6 +188,33 @@ final class Studio: ObservableObject {
         if commit(next) && next.paused { preview.stop() }
     }
 
+    /// 菜单即时生效。全局限制独立于「全部暂停」，也不会保存正在编辑的草稿。
+    func toggleGlobal(_ effect: Effect) {
+        var next = prefs
+        next.toggleGlobal(effect)
+        _ = commit(next)
+    }
+
+    /// 菜单操作已保存的绑定。只把本次变动的开关合入同一应用的草稿，保留其他未保存调整。
+    func toggleBinding(_ id: UUID, effect: Effect? = nil) {
+        guard let index = prefs.rules.firstIndex(where: { $0.id == id }),
+              !checking || draft?.id != id else { return }
+        var next = prefs
+        let prior = prefs.rules[index]
+        if let effect {
+            guard next.toggleEffect(effect, for: id) else { return }
+        } else {
+            guard prior.intro.playable || prior.background.playable else { return }
+            next.rules[index].enabled.toggle()
+        }
+        guard commit(next), var current = draft, current.id == id else { return }
+        let saved = next.rules[index]
+        if prior.enabled != saved.enabled { current.enabled = saved.enabled }
+        if effect == .intro { current.intro.enabled = saved.intro.enabled }
+        if effect == .background { current.loop.enabled = saved.loop.enabled }
+        draft = current
+    }
+
     /// 登录项以系统返回值为准。只有用户操作才调用注册接口。
     func changeLogin(_ enabled: Bool) {
         Task {

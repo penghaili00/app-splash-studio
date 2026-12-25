@@ -1,10 +1,59 @@
 import Foundation
 
+/// 菜单控制的两种画面。背景同时包括完整视频、静态尾帧和末段循环。
+enum Effect: String, Codable, CaseIterable {
+    case intro, background
+    var title: String { self == .intro ? "开场动画" : "背景" }
+}
+
+extension BindingRule {
+    /// 背景可复用开场文件，但仍用自己的开关和不透明度。
+    func segment(_ effect: Effect) -> Segment { effect == .intro ? intro : background }
+
+    /// 主开关关闭后保留各段选择。两段都已关闭时允许从菜单直接恢复任一可用段。
+    func canToggle(_ effect: Effect) -> Bool {
+        let part = segment(effect)
+        return part.file != nil && part.opacity > 0 && (enabled || (!intro.playable && !background.playable))
+    }
+}
+
 /// 版本化的全局设置。临时暂停、窗口编号、进程号等状态不落盘。
 struct Preferences: Codable, Equatable {
     var version = 1
     var paused = false
     var rules: [BindingRule] = []
+    /// 旧版配置没有此字段，缺省表示两类画面都遵循各应用的选择。
+    private(set) var disabledEffects: Set<Effect>?
+
+    func allows(_ effect: Effect) -> Bool { disabledEffects?.contains(effect) != true }
+
+    /// 只修改全局限制，保留已关闭的单应用效果，包括以后新加的绑定。
+    mutating func toggleGlobal(_ effect: Effect) {
+        var disabled = disabledEffects ?? []
+        if !disabled.insert(effect).inserted { disabled.remove(effect) }
+        disabledEffects = disabled.isEmpty ? nil : disabled
+    }
+
+    /// 给运行时传副本。编辑器和预览始终使用原始绑定，不把临时屏蔽写回素材设置。
+    func effective(_ row: BindingRule) -> BindingRule {
+        var result = row
+        if !allows(.intro) { result.intro.enabled = false }
+        if !allows(.background) { result.loop.enabled = false }
+        return result
+    }
+
+    /// 只改变指定应用的一段。最后一段关闭后与设置页保持一致，再次开启时只启用该段。
+    mutating func toggleEffect(_ effect: Effect, for id: UUID) -> Bool {
+        guard let index = rules.firstIndex(where: { $0.id == id }), rules[index].canToggle(effect) else { return false }
+        var row = rules[index]
+        switch effect {
+        case .intro: row.intro.enabled.toggle()
+        case .background: row.loop.enabled.toggle()
+        }
+        row.enabled = row.intro.playable || row.background.playable
+        rules[index] = row
+        return true
+    }
 }
 
 /// 禁止覆盖未来版本或无法恢复的损坏文件。
