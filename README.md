@@ -3,13 +3,15 @@
 给常用应用加一段静音开场，再把循环视频或静态尾帧叠到应用窗口上。照常点击原图标即可启动。管理器使用独立的透明窗口，不修改目标应用或安装包。
 
 [![下载 macOS 0.3.0 构建 16（Apple Silicon，ZIP）](https://img.shields.io/badge/macOS_0.3.0_Build_16-Download_ARM64-5146D9?style=for-the-badge&logo=apple&logoColor=white&labelColor=24292F)](https://github.com/penghaili00/app-splash-studio/releases/download/v0.3.0-build.16/App-Splash-Studio-macOS-arm64.zip)
-[![Windows x64 源码构建指南](https://img.shields.io/badge/Windows_x64-Build_from_source-3364C8?style=for-the-badge&labelColor=24292F)](#在-windows-上继续开发)
+[![下载 Windows 0.3.0（x64，ZIP）](https://img.shields.io/badge/Windows_0.3.0-Download_x64-3364C8?style=for-the-badge&labelColor=24292F)](https://github.com/penghaili00/app-splash-studio/releases/download/v0.3.0-win.1/App-Splash-Studio-Windows-x64.zip)
 
 **[下载 Mac 版 0.3.0（构建 16，ZIP）](https://github.com/penghaili00/app-splash-studio/releases/download/v0.3.0-build.16/App-Splash-Studio-macOS-arm64.zip)** · [版本说明](https://github.com/penghaili00/app-splash-studio/releases/tag/v0.3.0-build.16) · [对应源码](https://github.com/penghaili00/app-splash-studio/tree/v0.3.0-build.16) · [历史版本](https://github.com/penghaili00/app-splash-studio/releases) · [♥ 支持作者](#支持作者)
 
-**构建 16 修复了跨桌面唤回管理器的问题。** 设置窗口留在其他桌面时，点击程序坞中的 App Splash Studio 图标即可在当前桌面打开设置。各应用的背景仍跟随原窗口。
+**[下载 Windows 版 0.3.0（x64，ZIP）](https://github.com/penghaili00/app-splash-studio/releases/download/v0.3.0-win.1/App-Splash-Studio-Windows-x64.zip)** · [版本说明](https://github.com/penghaili00/app-splash-studio/releases/tag/v0.3.0-win.1) · [对应源码](https://github.com/penghaili00/app-splash-studio/tree/v0.3.0-win.1) · [安装与校验](#安装或更新-windows-版)
 
-适用于 **Apple 芯片的 Mac，macOS 13 或更高版本**。Windows 11 x64 版仍在开发中，暂未提供安装包。已完成交叉编译、独立打包和规则测试，界面、视频解码、托盘、登录启动及窗口跟随仍待 Windows 真机验证。
+**Mac 构建 16 修复了跨桌面唤回管理器的问题。** 设置窗口留在其他桌面时，点击程序坞中的 App Splash Studio 图标即可在当前桌面打开设置。各应用的背景仍跟随原窗口。
+
+支持 **Apple 芯片的 Mac（macOS 13 或更高版本）** 和 **Windows 11 x64**。两个安装包都不含视频，请准备自己的本地 MP4。
 
 ## 安装或更新 Mac 版
 
@@ -31,6 +33,20 @@ shasum -a 256 "$HOME/Downloads/App-Splash-Studio-macOS-arm64.zip"
 `47c8cb7778f915359aa6aa1d618f01c7e486fbed41e3495ba66004e0110ef300`
 
 </details>
+
+## 安装或更新 Windows 版
+
+1. 下载上方 Windows x64 ZIP。更新时先从系统托盘退出旧版，关闭设置窗口会让程序留在托盘中。
+2. 将 `AppSplashStudio.exe` 解压到固定目录，例如 `%LOCALAPPDATA%\Programs\App Splash Studio`。更新时替换原程序，设置和素材引用单独保存。
+3. 双击启动。程序自带 .NET 运行环境，无需安装开发工具。双击托盘图标或再次运行程序可打开设置窗口。
+
+此版本未做 Windows 代码签名。首次运行前请确认下载来源，并用 PowerShell 核对压缩包的 SHA-256 校验值。以下命令在下载目录执行。
+
+```powershell
+Get-FileHash .\App-Splash-Studio-Windows-x64.zip -Algorithm SHA256
+```
+
+`5f3966485705c8071f658330b51095796c15ba4ad81afc2e86e9b309993cfcd5`
 
 ## 第一次使用
 
@@ -76,7 +92,8 @@ shasum -a 256 "$HOME/Downloads/App-Splash-Studio-macOS-arm64.zip"
 - **Mac 窗口切换**　同屏切走时，主窗口露出的背景停在当前帧，切回继续。开启「仅主窗口」后，背景会避让上方的普通窗口。打开可识别的系统文件面板时，主窗口其余区域保留背景。
 - **Mac 多屏与桌面**　切到另一块屏幕时，原屏上无遮挡的主窗口可继续播放。滑动切换桌面时，背景随原窗口留在所属桌面，减少副屏上的黑影。
 - **Mac 最小化与还原**　适配程序坞的「神奇效果」和「缩放效果」。收起时背景快速淡出，短时间还原会复用播放器。持续收起约 2 秒后释放播放器并保留进度。还原时等窗口位置稳定后淡入，手动暂停状态保持不变。
-- **Windows 开发版**　当前仅跟随前台普通窗口。切到其他应用、最小化、切到其他虚拟桌面或无法读取进程身份时撤下浮层，切回再加载背景。同屏定格和副屏持续播放尚未接入。关闭设置页会驻留系统托盘，双击图标可重新打开，右键可全部暂停或退出。
+- **Windows 窗口切换**　同屏切走时背景定格，原窗口露出的部分仍保留画面。系统文件面板和其他应用按窗口顺序遮挡背景。焦点移到另一屏时，无遮挡的主窗口可继续播放。开场只在前台播放。
+- **Windows 最小化与还原**　收起窗口或切到其他虚拟桌面时隐藏背景，短时间还原复用播放器，约 2 秒后释放播放器并保留进度。还原时等窗口位置稳定后再淡入。关闭管理器设置页会驻留系统托盘，双击图标可重新打开，右键可全部暂停或退出。
 
 主窗口识别依赖进程、窗口归属和几何信息。首次识别有多个候选时，先关闭附属窗口再切回。直接在主窗口内打开的图片、自绘弹窗、全屏或权限更高的窗口可能无法单独识别。请勿为窗口跟随额外提升管理器权限。
 
@@ -92,15 +109,16 @@ dotnet run --project windows/Tests/StudioTests.csproj --artifacts-path $build
 dotnet run --project windows/AppSplashStudio.csproj --artifacts-path $build
 ```
 
-规则测试可在装有 .NET 10 SDK 的 Mac 上独立运行。图形程序用 WPF 和 Windows 窗口接口，需要在 Windows 桌面上启动。调试结束后从托盘退出，避免第二次启动只唤回旧实例。
+规则测试可在装有 .NET 10 SDK 的 Mac 上独立运行。测试用模拟窗口和时钟检查选窗、定位失败重试、遮挡和进度恢复。实际窗口顺序、鼠标穿透、视频解码与动画流畅度仍需在 Windows 桌面上验证。调试结束后从托盘退出，避免第二次启动只唤回旧实例。
 
 ### Windows 真机首轮验证
 
 1. 绑定一个普通桌面程序。分别试播开场、完整背景、尾帧和末段，保存后重启管理器，核对路径和透明度。
 2. 彻底退出并重新打开目标程序。检查开场只播放一次、点击能跳过、随后可正常输入和滚动。再从托盘恢复，检查不会自动重播。
-3. 在主窗口切换会话或页面，观察是否闪烁。打开独立图片和文件窗口，确认「仅主窗口」生效。关闭查看器后检查背景恢复。
-4. 拖动、缩放、最大化、跨屏移动，重点比较 100% 和 150% 缩放下的边缘。切走、最小化和退出后检查是否残留浮层或音视频占用。
-5. 检查托盘的暂停、恢复和退出。需要验证登录启动时，先把程序放到固定目录，再切换登录项并核对系统状态。
+3. 用管理器遮住部分主窗口，交替点击任务栏图标和窗口边缘切回。打开文件选择框，检查背景只出现在原窗口露出的区域，面板仍可正常点击。启用「仅主窗口」后，独立查看器不能接管背景。原主窗口销毁后，同一进程新建的唯一主窗应能重新显示背景。
+4. 在两块屏幕分别打开绑定应用，切换焦点时检查另一屏无遮挡的背景能否继续播放。拖动遮挡窗、跨屏移动和最大化时检查边缘，特别留意 100% 与 150% 混合缩放。修改一个绑定时，另一应用不应重播。
+5. 用容易辨认进度的视频，分别在最小化后立即还原、等待 3 秒再还原，检查是否续播、是否留有矩形残影。切换虚拟桌面时背景不应跟过去。全部暂停后切窗或还原，背景须等到选择「全部继续」才重新出现。
+6. 检查托盘的暂停、恢复和退出。退出后检查浮层和播放器是否已释放。需要验证登录启动时，先把程序放到固定目录，再切换登录项并核对系统状态。
 
 ### 构建 Windows x64 包
 
@@ -171,7 +189,7 @@ bash macos/test.sh "$test_dir" flow
 各平台独立打包，通过 [GitHub Releases](https://github.com/penghaili00/app-splash-studio/releases) 发布。更新下载链接时请同时核对标签、文件名和 ZIP 校验值。压缩包和私人素材不放入 Git。
 
 - `App-Splash-Studio-macOS-arm64.zip`
-- `App-Splash-Studio-Windows-x64.zip`（预留）
+- `App-Splash-Studio-Windows-x64.zip`
 
 欢迎通过 [Issues](https://github.com/penghaili00/app-splash-studio/issues) 反馈系统版本、目标应用版本、显示器数量及缩放、复现步骤和预期效果。不要上传个人设置文件或私人素材。贡献代码可从个人分叉向 `release_1.0` 发起拉取请求，直接推送到官方仓库需要写入权限。
 
